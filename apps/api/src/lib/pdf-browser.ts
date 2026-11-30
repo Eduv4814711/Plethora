@@ -68,17 +68,22 @@ async function launchFromExecutable(executablePath: string) {
 
 function findDownloadedChromeExecutable(): string | null {
   const cacheBases = [
+    // Puppeteer cache locations
     path.join(process.cwd(), "apps", "api", ".cache", "puppeteer", "chrome"),
     path.join(process.cwd(), ".cache", "puppeteer", "chrome"),
     path.join(__dirname, "..", "..", ".cache", "puppeteer", "chrome"),
     path.join(__dirname, "..", "..", "..", ".cache", "puppeteer", "chrome"),
     path.join(os.homedir(), ".cache", "puppeteer", "chrome"),
     process.env.PUPPETEER_CACHE_DIR ? path.join(process.env.PUPPETEER_CACHE_DIR, "chrome") : null,
+    // Playwright cache locations (supports Linux arm64/x64 without Snap)
+    process.env.PLAYWRIGHT_BROWSERS_PATH || null,
+    "/opt/plethora/playwright",
+    path.join(os.homedir(), ".cache", "ms-playwright"),
   ].filter((p): p is string => Boolean(p && fs.existsSync(p)));
 
   const binaryNames = process.platform === "win32"
     ? ["chrome.exe"]
-    : ["chrome", "chromium"];
+    : ["chrome", "chromium", "chrome-headless-shell"];
 
   for (const base of cacheBases) {
     try {

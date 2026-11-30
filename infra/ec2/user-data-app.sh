@@ -13,14 +13,13 @@ apt-get install -y \
   ruby-full \
   wget \
   unzip \
-  chromium \
   fonts-liberation \
   libnss3 \
   libatk-bridge2.0-0 \
   libgtk-3-0 \
-  libasound2t64 || apt-get install -y libasound2 \
   libxss1 \
   libgbm1
+apt-get install -y libasound2t64 || apt-get install -y libasound2
 
 # Install Node.js 24 LTS
 curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
@@ -54,5 +53,6 @@ chmod 0644 /etc/ssl/certs/rds-global-bundle.pem
 
 # Create dedicated service user and application directories
 id -u plethora >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin plethora
-mkdir -p /opt/plethora/current /opt/plethora/release /run/plethora
+mkdir -p /opt/plethora/current /opt/plethora/release /opt/plethora/playwright /run/plethora
+PLAYWRIGHT_BROWSERS_PATH=/opt/plethora/playwright npx --yes playwright-core install chromium-headless-shell --with-deps
 chown -R plethora:plethora /opt/plethora /run/plethora
