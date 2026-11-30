@@ -1,6 +1,13 @@
 import { Prisma } from "@prisma/client";
 import type { ClientInvoiceStatus, ClientQuoteStatus } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
+import {
+  computeVatFromExclusive,
+  extractVatFromInclusive,
+  roundZarCents,
+  toMoneyDecimal,
+  type TaxPricingMode,
+} from "../lib/sa-tax-rules.js";
 
 /** Start of UTC day for date-only comparisons. */
 export function startOfUtcDay(date: Date): Date {
@@ -468,31 +475,40 @@ export function computeLineTotal(
 export interface DocumentTotals {
   subtotal: Prisma.Decimal;
   discountAmount: Prisma.Decimal;
+  taxableAmount: Prisma.Decimal;
   vatAmount: Prisma.Decimal;
   totalAmount: Prisma.Decimal;
 }
 
 /**
- * Totals for a quote or invoice.
- *
- * Amounts are treated as VAT-EXCLUSIVE and VAT is applied AFTER the discount:
- *   taxable = subtotal - discount;  vat = taxable * rate / 100;  total = taxable + vat
- * A company that prices VAT-inclusive would need different handling.
+ * Totals for a quote or invoice under South African VAT Act 89 of 1991:
+ *  - "exclusive" (default): taxable = subtotal - discount; vat = round2(taxable * rate / 100); total = taxable + vat
+ *  - "inclusive" (SARS tax fraction r / (100 + r)): gross = subtotal - discount; vat = round2(gross * r / (100 + r)); taxable = gross - vat
  */
 export function computeDocumentTotals(
   lines: readonly { lineTotal: Prisma.Decimal | string | number }[],
   discountAmount: Prisma.Decimal | string | number,
-  vatRate: Prisma.Decimal | string | number
+  vatRate: Prisma.Decimal | string | number,
+  taxMode: TaxPricingMode = "exclusive"
 ): DocumentTotals {
   let subtotal = new Prisma.Decimal(0);
   for (const line of lines) subtotal = subtotal.add(toDecimal(line.lineTotal));
   subtotal = round2(subtotal);
 
   const discount = round2(toDecimal(discountAmount));
-  const taxable = subtotal.sub(discount);
-  const vatAmount = round2(taxable.mul(toDecimal(vatRate)).div(100));
+  const netAfterDiscount = round2(subtotal.sub(discount));
+  const vatResult =
+    taxMode === "inclusive"
+      ? extractVatFromInclusive(netAfterDiscount, vatRate)
+      : computeVatFromExclusive(netAfterDiscount, vatRate);
 
-  return { subtotal, discountAmount: discount, vatAmount, totalAmount: round2(taxable.add(vatAmount)) };
+  return {
+    subtotal,
+    discountAmount: discount,
+    taxableAmount: vatResult.taxableAmount,
+    vatAmount: vatResult.vatAmount,
+    totalAmount: vatResult.totalAmount,
+  };
 }
 
 export interface SitePresetLine {
@@ -947,14 +963,16 @@ export async function syncInvoicePaymentStatus(
   if (invoice.status === "draft" || invoice.status === "cancelled") return invoice.status;
 
   let paid = new Prisma.Decimal(0);
-  for (const payment of invoice.payments) paid = paid.add(payment.amount);
+  for (const payment of invoice.payments) paid = paid.add(toMoneyDecimal(payment.amount));
+  paid = roundZarCents(paid);
+  const invoiceTotal = roundZarCents(toMoneyDecimal(invoice.totalAmount));
 
   const due = startOfUtcDay(new Date(invoice.dueDate));
   const isOverdue = due < startOfUtcDay(new Date());
   let next: ClientInvoiceStatus;
-  if (invoice.totalAmount.eq(0) && paid.eq(0)) {
+  if (invoiceTotal.eq(0) && paid.eq(0)) {
     next = isOverdue ? "overdue" : "issued";
-  } else if (paid.gte(invoice.totalAmount)) {
+  } else if (paid.gte(invoiceTotal)) {
     next = "paid";
   } else if (isOverdue) {
     next = "overdue";
@@ -1039,11 +1057,11 @@ export async function getAgingTotals(
   const totals = emptyAging();
   for (const invoice of invoices) {
     let paid = new Prisma.Decimal(0);
-    for (const payment of invoice.payments) paid = paid.add(payment.amount);
-    const remaining = invoice.totalAmount.sub(paid);
+    for (const payment of invoice.payments) paid = paid.add(toMoneyDecimal(payment.amount));
+    const remaining = roundZarCents(toMoneyDecimal(invoice.totalAmount).sub(roundZarCents(paid)));
     if (remaining.lte(0)) continue;
     const bucket = classifyAgingBucket(invoice.dueDate, asOf);
-    totals[bucket] = totals[bucket].add(remaining);
+    totals[bucket] = roundZarCents(totals[bucket].add(remaining));
   }
   return totals;
 }

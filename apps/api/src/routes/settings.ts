@@ -9,6 +9,7 @@ import { createAuditLog } from "../lib/audit.js";
 import { runAutoRosterForCompany } from "../services/auto-roster.service.js";
 import { parsePayrollCalendarSettings } from "../lib/payroll-calendar-settings.js";
 import { storage } from "../lib/storage.js";
+import { matchesMagicBytes } from "../lib/upload-validation.js";
 import { verifyPassword } from "../services/auth.service.js";
 import { clearAuthCookies } from "../lib/auth-cookies.js";
 import { env } from "../lib/env.js";
@@ -266,6 +267,69 @@ export async function settingsRoutes(app: FastifyInstance) {
 
     return reply.send(company);
   });
+
+  app.post(
+    "/logo",
+    {
+      preHandler: [
+        authMiddleware,
+        async (request, reply) => {
+          const user = request.user!;
+          if (user.isOwner) return;
+          const canEditSettings = Array.isArray(user.capabilities?.["/settings"]) && user.capabilities["/settings"].includes("edit");
+          const canEditBilling = Array.isArray(user.capabilities?.["/billing"]) && user.capabilities["/billing"].includes("edit");
+          if (!canEditSettings && !canEditBilling) {
+            return reply.code(403).send({ error: "Forbidden", message: "Requires settings or billing edit permission" });
+          }
+        },
+      ],
+    },
+    async (request, reply) => {
+      const companyId = request.user!.companyId;
+      const file = await request.file();
+      if (!file) {
+        return reply.code(400).send({ error: "Validation error", message: "Logo image file is required" });
+      }
+      const allowedMimes = new Set(["image/jpeg", "image/png", "image/webp"]);
+      if (!allowedMimes.has(file.mimetype)) {
+        return reply.code(400).send({ error: "Invalid file type", message: "Logo must be a PNG, JPEG, or WebP image" });
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const MAX_LOGO_BYTES = 1_500_000;
+      for await (const chunk of file.file) {
+        total += chunk.length;
+        if (total > MAX_LOGO_BYTES) {
+          return reply.code(400).send({ error: "File too large", message: "Logo image must be 1.5MB or smaller" });
+        }
+        chunks.push(chunk as Buffer);
+      }
+      const buffer = Buffer.concat(chunks);
+      if (!matchesMagicBytes(buffer, file.mimetype)) {
+        return reply.code(400).send({ error: "Invalid file", message: "File content does not match declared image type" });
+      }
+      const ext = file.mimetype === "image/png" ? "png" : file.mimetype === "image/webp" ? "webp" : "jpg";
+      const key = `logos/company-${companyId}.${ext}`;
+      await storage.uploadFile({ key, body: buffer, contentType: file.mimetype }).catch(() => undefined);
+
+      const dataUri = `data:${file.mimetype};base64,${buffer.toString("base64")}`;
+      const updated = await prisma.company.update({
+        where: { id: companyId },
+        data: { logoUrl: dataUri },
+        select: { id: true, logoUrl: true },
+      });
+
+      await createAuditLog({
+        userId: request.user!.sub,
+        companyId,
+        action: "settings.logo.upload",
+        entityType: "company",
+        entityId: companyId,
+      });
+
+      return reply.send({ logoUrl: updated.logoUrl });
+    }
+  );
 
   app.post(
     "/factory-reset",

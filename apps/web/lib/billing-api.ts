@@ -111,6 +111,12 @@ export interface Invoice extends DocumentTotals {
   payments?: Payment[];
   amountPaid?: string;
   amountDue?: string;
+  saTaxCompliance?: {
+    compliant: boolean;
+    isFullTaxInvoiceRequired: boolean;
+    supplierVatRegistered: boolean;
+    warnings: string[];
+  };
 }
 
 export interface AgingTotals {

@@ -13,6 +13,7 @@ import {
   type BillableClient,
 } from "@/lib/billing-api";
 import { currencyFromSettings, formatCurrency } from "@/lib/currency";
+import { authFetch } from "@/lib/api";
 import { BillingKpiCard } from "./_components/billing-kpi-card";
 import { AgingBar } from "./_components/aging-bar";
 import { ArRiskBadge, computeArRisk } from "./_components/ar-risk-badge";
@@ -70,7 +71,7 @@ function pct(numerator: number, denominator: number): string {
 
 export default function BillingHubPage() {
   const { token, user } = useAuth();
-  const { settings } = useSettings();
+  const { settings, update: updateCompanySettings, refresh: refreshSettings } = useSettings();
   const currency = currencyFromSettings(settings);
   const canView = user ? hasCapability(user, "/billing", "view") : false;
   const canEdit = user
@@ -84,6 +85,11 @@ export default function BillingHubPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [brandModalOpen, setBrandModalOpen] = useState(false);
+  const [logoUrlDraft, setLogoUrlDraft] = useState("");
+  const [savingBrand, setSavingBrand] = useState(false);
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [brandSavedMsg, setBrandSavedMsg] = useState<string | null>(null);
 
   // Rate configuration modal state
   const [editingSite, setEditingSite] = useState<{
@@ -213,18 +219,34 @@ export default function BillingHubPage() {
         title="Client Billing"
         description="Accounts receivable, invoicing, site billing rates and client statements."
         actions={
-          canCreate ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Link href="/billing/invoices?new=1" className="btn-primary min-h-10 gap-1.5">
-                <IconInvoice />
-                New Invoice
-              </Link>
-              <Link href="/billing/quotes?new=1" className="btn-secondary min-h-10 gap-1.5">
-                <IconQuote />
-                New Quote
-              </Link>
-            </div>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit && (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setLogoUrlDraft(settings?.logoUrl || "/brand/quick-bopha-logo.jpg");
+                  setBrandError(null);
+                  setBrandSavedMsg(null);
+                  setBrandModalOpen(true);
+                }}
+              >
+                Logo &amp; Branding
+              </Button>
+            )}
+            {canCreate && (
+              <>
+                <Link href="/billing/invoices?new=1" className="btn-primary min-h-10 gap-1.5">
+                  <IconInvoice />
+                  New Invoice
+                </Link>
+                <Link href="/billing/quotes?new=1" className="btn-secondary min-h-10 gap-1.5">
+                  <IconQuote />
+                  New Quote
+                </Link>
+              </>
+            )}
+          </div>
         }
       />
 
@@ -646,6 +668,137 @@ export default function BillingHubPage() {
             </div>
           </form>
         )}
+      </Modal>
+
+      <Modal
+        open={brandModalOpen}
+        onClose={() => !savingBrand && setBrandModalOpen(false)}
+        title="Quotes & Invoices Logo & Branding"
+        description="Configure your company logo and Quick Bopha Security theme colors (#0B1445 Navy & #DC1414 Crimson) for quotes and tax invoices."
+        size="md"
+      >
+        <div className="space-y-4">
+          {brandError && <AlertBanner variant="error">{brandError}</AlertBanner>}
+          {brandSavedMsg && <AlertBanner variant="success">{brandSavedMsg}</AlertBanner>}
+
+          {/* Live Quick Bopha Security branded preview */}
+          <div className="overflow-hidden rounded-security-lg border border-[#0B1445]/20 bg-white shadow-xs">
+            <div className="h-1.5 w-full bg-[#DC1414]" />
+            <div className="flex items-center justify-between gap-4 border-b-2 border-[#0B1445] bg-[#0B1445]/[0.03] p-4">
+              <div className="flex items-center gap-3 min-w-0">
+                {logoUrlDraft ? (
+                  <img
+                    src={logoUrlDraft}
+                    alt="Company logo preview"
+                    className="h-14 w-14 shrink-0 rounded border border-security-navy-100 bg-white object-contain p-1"
+                  />
+                ) : (
+                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded border border-dashed border-security-navy-200 text-[10px] text-security-navy-400">
+                    No Logo
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-[#0B1445]">
+                    {settings?.legalName || settings?.name || "Quick Bopha Security"}
+                  </p>
+                  <p className="truncate text-xs text-security-navy-500">
+                    {settings?.address || "Quotes & Tax Invoices Preview"}
+                  </p>
+                </div>
+              </div>
+              <span className="shrink-0 rounded bg-[#0B1445] px-2.5 py-1 text-[10px] font-extrabold tracking-widest text-white border-b-2 border-[#DC1414]">
+                TAX INVOICE
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="btn-secondary cursor-pointer text-xs">
+              <span>Upload Logo File (PNG/JPG/WebP)</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="sr-only"
+                disabled={savingBrand}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file || !token) return;
+                  setSavingBrand(true);
+                  setBrandError(null);
+                  setBrandSavedMsg(null);
+                  try {
+                    const formData = new FormData();
+                    formData.append("file", file);
+                    const res = await authFetch("/settings/logo", token, {
+                      method: "POST",
+                      body: formData,
+                    });
+                    const body = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(body.message || "Failed to upload logo");
+                    setLogoUrlDraft(body.logoUrl || "");
+                    await refreshSettings();
+                    setBrandSavedMsg("Company logo uploaded and applied to all quotes and invoices.");
+                  } catch (err) {
+                    setBrandError(err instanceof Error ? err.message : "Upload failed");
+                  } finally {
+                    setSavingBrand(false);
+                  }
+                }}
+              />
+            </label>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={savingBrand}
+              onClick={() => {
+                setLogoUrlDraft("/brand/quick-bopha-logo.jpg");
+                setBrandError(null);
+              }}
+            >
+              Use Quick Bopha Security Logo
+            </Button>
+          </div>
+
+          <Field label="Logo URL or Data URI" id="billing-logo-url">
+            <Input
+              value={logoUrlDraft}
+              onChange={(e) => setLogoUrlDraft(e.target.value)}
+              placeholder="/brand/quick-bopha-logo.jpg or https://..."
+              disabled={savingBrand}
+            />
+          </Field>
+
+          <div className="flex justify-end gap-2 border-t border-security-navy-100 pt-3">
+            <Button variant="ghost" onClick={() => setBrandModalOpen(false)} disabled={savingBrand}>
+              Close
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              loading={savingBrand}
+              onClick={async () => {
+                setSavingBrand(true);
+                setBrandError(null);
+                setBrandSavedMsg(null);
+                try {
+                  await updateCompanySettings({
+                    businessDetails: { logoUrl: logoUrlDraft.trim() || "" },
+                  });
+                  await refreshSettings();
+                  setBrandSavedMsg("Logo saved for all quotes and invoices.");
+                } catch (err) {
+                  setBrandError(err instanceof Error ? err.message : "Failed to save logo");
+                } finally {
+                  setSavingBrand(false);
+                }
+              }}
+            >
+              Save Logo
+            </Button>
+          </div>
+        </div>
       </Modal>
     </PageShell>
   );

@@ -246,6 +246,7 @@ export interface CompanySettings {
   legalName?: string | null;
   registrationNumber?: string | null;
   taxNumber?: string | null;
+  vatNumber?: string | null;
   address?: string | null;
   phone?: string | null;
   email?: string | null;

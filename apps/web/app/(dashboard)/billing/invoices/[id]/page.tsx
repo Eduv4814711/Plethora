@@ -536,6 +536,15 @@ export default function InvoiceDetailPage() {
           {successMsg}
         </div>
       )}
+      {invoice.saTaxCompliance && !invoice.saTaxCompliance.compliant && invoice.saTaxCompliance.warnings.length > 0 && (
+        <AlertBanner variant="warning" title="SARS Tax Invoice (§20) Compliance Notice">
+          <ul className="list-disc pl-4 space-y-0.5 text-xs">
+            {invoice.saTaxCompliance.warnings.map((w, idx) => (
+              <li key={idx}>{w}</li>
+            ))}
+          </ul>
+        </AlertBanner>
+      )}
 
       {/* Payment recording panel */}
       {showPayment && canRecordPayment && (
@@ -649,6 +658,11 @@ export default function InvoiceDetailPage() {
           notes: invoice.notes,
         }}
         party={{
+          companyName: settings?.legalName || settings?.name,
+          companyLogoUrl: settings?.logoUrl,
+          companyAddress: settings?.address,
+          companyVatNumber: settings?.vatNumber ?? settings?.taxNumber,
+          companyRegistrationNumber: settings?.registrationNumber,
           clientName: invoice.client?.name ?? "Unknown",
           clientEmail:
             (invoice.client as unknown as Record<string, string | null>)?.billingEmail ??

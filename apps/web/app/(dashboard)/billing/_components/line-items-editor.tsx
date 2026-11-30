@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { getClientSitePreset, type LineInput } from "@/lib/billing-api";
 import { formatCurrency, parseDecimalInput } from "@/lib/currency";
+import { computeLineTotalCents } from "./document-totals";
 
 export interface EditableLine extends LineInput {
   quantity: string;
@@ -81,7 +82,7 @@ export function LineItemsEditor({
   };
 
   const lineTotal = (line: EditableLine) =>
-    (Number(line.quantity) || 0) * (Number(line.unitAmount) || 0);
+    Number(computeLineTotalCents(line.quantity, line.unitAmount)) / 100;
 
   return (
     <div className="space-y-3">

@@ -571,6 +571,11 @@ export default function QuoteDetailPage() {
           notes: quote.notes,
         }}
         party={{
+          companyName: settings?.legalName || settings?.name,
+          companyLogoUrl: settings?.logoUrl,
+          companyAddress: settings?.address,
+          companyVatNumber: settings?.vatNumber ?? settings?.taxNumber,
+          companyRegistrationNumber: settings?.registrationNumber,
           clientName: quote.client?.name ?? quote.prospectName ?? "Unknown",
           clientEmail: quote.client
             ? ((quote.client as unknown as Record<string, string | null>)?.billingEmail ?? (quote.client as unknown as Record<string, string | null>)?.email)

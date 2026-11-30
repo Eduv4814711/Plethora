@@ -7,9 +7,11 @@ import {
   generateBillingStatementPDF,
   type BillingPartyDetails,
 } from "../../services/billing-pdf.service.js";
+import { resolveInvoiceDocumentTitle } from "../../lib/sa-tax-rules.js";
 import { getClientStatement, startOfUtcDay } from "../../services/client-billing.service.js";
 import {
   BRANDING_COMPANY_SELECT,
+  brandThemeFrom,
   currencyFrom,
   issuerFrom,
   safeFilenamePart,
@@ -112,6 +114,7 @@ export async function registerBillingPdfRoutes(
       vatRate: quote.vatRate.toString(),
       vatAmount: dec(quote.vatAmount),
       totalAmount: dec(quote.totalAmount),
+      theme: brandThemeFrom(company),
     });
 
     return reply
@@ -141,7 +144,7 @@ export async function registerBillingPdfRoutes(
 
     const company = await loadCompany(companyId);
     const pdf = await generateBillingDocumentPDF({
-      docType: "TAX INVOICE",
+      docType: resolveInvoiceDocumentTitle({ supplierVatNumber: company?.vatNumber }),
       documentNumber: invoice.invoiceNumber,
       status: invoice.status,
       watermark: watermarkFor(invoice.status, false),
@@ -162,11 +165,13 @@ export async function registerBillingPdfRoutes(
       })),
       subtotal: dec(invoice.subtotal),
       discountAmount: dec(invoice.discountAmount),
+      taxableAmount: dec(invoice.subtotal.sub(invoice.discountAmount)),
       vatRate: invoice.vatRate.toString(),
       vatAmount: dec(invoice.vatAmount),
       totalAmount: dec(invoice.totalAmount),
       amountPaid: dec(paid),
       amountDue: dec(invoice.totalAmount.sub(paid)),
+      theme: brandThemeFrom(company),
     });
 
     return reply

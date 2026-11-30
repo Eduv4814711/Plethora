@@ -32,6 +32,7 @@ import {
   syncInvoicePaymentStatus,
   validateManualDocumentNumber,
 } from "../../services/client-billing.service.js";
+import { evaluateSaTaxInvoiceCompliance } from "../../lib/sa-tax-rules.js";
 import {
   configureSiteBillingNumberingSchema,
   configureSiteBillingRateSchema,
@@ -1462,25 +1463,41 @@ export async function billingRoutes(app: FastifyInstance) {
 
   app.get("/invoices/:id", { preHandler: crudProtect }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const invoice = await prisma.clientInvoice.findFirst({
-      where: { id, companyId: request.user!.companyId },
-      include: {
-        client: true,
-        site: { select: { id: true, name: true } },
-        items: { orderBy: { sortOrder: "asc" } },
-        payments: { orderBy: { paymentDate: "desc" }, include: { receipt: true } },
-        quote: { select: { id: true, quoteNumber: true } },
-      },
-    });
+    const [invoice, company] = await Promise.all([
+      prisma.clientInvoice.findFirst({
+        where: { id, companyId: request.user!.companyId },
+        include: {
+          client: true,
+          site: { select: { id: true, name: true } },
+          items: { orderBy: { sortOrder: "asc" } },
+          payments: { orderBy: { paymentDate: "desc" }, include: { receipt: true } },
+          quote: { select: { id: true, quoteNumber: true } },
+        },
+      }),
+      prisma.company.findUnique({
+        where: { id: request.user!.companyId },
+        select: { vatNumber: true, address: true },
+      }),
+    ]);
     if (!invoice) return reply.code(404).send({ error: "Invoice not found" });
 
     let paid = new Prisma.Decimal(0);
     for (const payment of invoice.payments) paid = paid.add(payment.amount);
 
+    const saTaxCompliance = evaluateSaTaxInvoiceCompliance({
+      supplierVatNumber: company?.vatNumber,
+      supplierAddress: company?.address,
+      clientVatNumber: invoice.client?.vatNumber,
+      clientAddress: invoice.client?.billingAddress,
+      vatRate: invoice.vatRate,
+      totalAmount: invoice.totalAmount,
+    });
+
     return {
       ...serializeDocument(invoice as unknown as Record<string, unknown>),
       amountPaid: decimalJson(paid),
       amountDue: decimalJson(invoice.totalAmount.sub(paid)),
+      saTaxCompliance,
     };
   });
 

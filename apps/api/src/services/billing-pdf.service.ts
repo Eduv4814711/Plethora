@@ -19,7 +19,7 @@ export interface BillingDocumentLine {
 }
 
 export interface BillingDocumentTemplateData {
-  docType: "QUOTE" | "TAX INVOICE";
+  docType: "QUOTE" | "TAX INVOICE" | "INVOICE";
   documentNumber: string;
   status: string;
   /** Rendered as a diagonal watermark for non-final states. */
@@ -36,11 +36,13 @@ export interface BillingDocumentTemplateData {
   lines: BillingDocumentLine[];
   subtotal: string;
   discountAmount: string;
+  taxableAmount?: string;
   vatRate: string;
   vatAmount: string;
   totalAmount: string;
   amountPaid?: string | null;
   amountDue?: string | null;
+  theme?: { primaryColor: string; accentColor: string; mutedColor: string };
 }
 
 export interface BillingReceiptTemplateData {

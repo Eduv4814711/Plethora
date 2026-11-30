@@ -18,6 +18,10 @@ export interface DocumentHeaderInfo {
 
 export interface DocumentPartyInfo {
   companyName?: string;
+  companyLogoUrl?: string | null;
+  companyAddress?: string | null;
+  companyVatNumber?: string | null;
+  companyRegistrationNumber?: string | null;
   clientName: string;
   clientEmail?: string | null;
   clientAddress?: string | null;
@@ -56,24 +60,44 @@ export function InvoiceDocument({
   const total = Number(financials.totalAmount);
   const paidPct = total > 0 ? Math.min(100, (paid / total) * 100) : 0;
 
+  const resolvedLogoUrl =
+    party.companyLogoUrl?.trim() ||
+    (party.companyName && /quick\s*bopha/i.test(party.companyName)
+      ? "/brand/quick-bopha-logo.jpg"
+      : null);
+
   return (
-    <div className="rounded-security-lg border border-security-navy-100 bg-white shadow-security-card">
+    <div className="overflow-hidden rounded-security-lg border border-[#0B1445]/20 bg-white shadow-security-card">
+      {/* Quick Bopha Security crimson-over-navy brand bar */}
+      <div className="h-1.5 w-full bg-[#DC1414]" />
+
       {/* Header band */}
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-security-navy-100 p-6">
-        {/* Left: document identity */}
-        <div>
-          <div className="flex items-center gap-3">
-            <p className="section-title">{header.type}</p>
-            <StatusBadge status={header.status} />
-          </div>
-          <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-security-navy-900">
-            #{header.number}
-          </p>
-          {header.reference && (
-            <p className="mt-0.5 text-xs text-security-navy-500">
-              Ref: {header.reference}
-            </p>
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#0B1445] bg-[#0B1445]/[0.02] p-6">
+        {/* Left: company logo & document identity */}
+        <div className="flex items-start gap-4">
+          {resolvedLogoUrl && (
+            <img
+              src={resolvedLogoUrl}
+              alt={`${party.companyName ?? "Company"} logo`}
+              className="h-16 w-16 shrink-0 rounded-md border border-security-navy-100 bg-white object-contain p-1 shadow-xs"
+            />
           )}
+          <div>
+            <div className="flex items-center gap-3">
+              <span className="inline-block rounded bg-[#0B1445] px-2.5 py-0.5 text-xs font-extrabold tracking-widest text-white border-b-2 border-[#DC1414]">
+                {header.type}
+              </span>
+              <StatusBadge status={header.status} />
+            </div>
+            <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#0B1445]">
+              #{header.number}
+            </p>
+            {header.reference && (
+              <p className="mt-0.5 text-xs text-security-navy-500">
+                Ref: {header.reference}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Right: dates */}
@@ -111,13 +135,22 @@ export function InvoiceDocument({
       {/* From / To addresses */}
       <div className="grid grid-cols-1 gap-4 border-b border-security-navy-100 p-6 sm:grid-cols-2">
         <div>
-          <p className="label-text mb-1.5">Billed By</p>
-          <p className="font-semibold text-security-navy-900">
+          <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#DC1414]">Billed By</p>
+          <p className="font-semibold text-[#0B1445]">
             {party.companyName ?? "Your Company"}
           </p>
+          {party.companyAddress && (
+            <p className="whitespace-pre-wrap text-xs text-security-navy-600 mt-0.5">{party.companyAddress}</p>
+          )}
+          {party.companyVatNumber && (
+            <p className="text-xs text-security-navy-500 mt-0.5">VAT: {party.companyVatNumber}</p>
+          )}
+          {party.companyRegistrationNumber && (
+            <p className="text-xs text-security-navy-500">Reg: {party.companyRegistrationNumber}</p>
+          )}
         </div>
         <div>
-          <p className="label-text mb-1.5">Billed To</p>
+          <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#DC1414]">Billed To</p>
           <div className="space-y-0.5 text-sm">
             <p className="font-semibold text-security-navy-900">{party.clientName}</p>
             {party.clientAddress && (
@@ -140,17 +173,17 @@ export function InvoiceDocument({
       <div className="overflow-x-auto">
         <table className="min-w-full">
           <thead>
-            <tr className="border-b border-security-navy-100 bg-security-navy-50 text-left">
-              <th className="px-6 py-3 text-[10px] font-semibold uppercase tracking-wider text-security-navy-500">
+            <tr className="border-b-2 border-[#DC1414] bg-[#0B1445] text-left">
+              <th className="px-6 py-3 text-[10px] font-semibold uppercase tracking-wider text-white">
                 Description
               </th>
-              <th className="px-4 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-security-navy-500">
+              <th className="px-4 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-white">
                 Qty
               </th>
-              <th className="px-4 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-security-navy-500">
+              <th className="px-4 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-white">
                 Unit Price
               </th>
-              <th className="px-6 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-security-navy-500">
+              <th className="px-6 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-white">
                 Amount
               </th>
             </tr>

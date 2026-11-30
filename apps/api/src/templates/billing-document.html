@@ -26,29 +26,42 @@
     white-space: nowrap;
   }
   .sheet { position: relative; z-index: 1; }
-  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
-  .issuer-name { font-size: 16px; font-weight: 700; margin: 0 0 4px; }
-  .muted { color: #6b6166; }
+  .brand-bar { height: 5px; background: var(--accent, #DC1414); margin-bottom: 14px; border-radius: 2px; }
+  header {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 24px;
+    padding-bottom: 14px; border-bottom: 2px solid var(--primary, #0B1445);
+  }
+  .issuer-brand { display: flex; align-items: center; gap: 14px; }
+  .issuer-name { font-size: 16px; font-weight: 800; color: var(--primary, #0B1445); margin: 0 0 4px; }
+  .muted { color: #64748b; }
   .meta { text-align: right; }
-  .doc-type { font-size: 22px; font-weight: 800; letter-spacing: 2px; margin: 0 0 6px; }
-  .logo { max-height: 56px; max-width: 190px; object-fit: contain; margin-bottom: 8px; }
-  .parties { display: flex; gap: 24px; margin-top: 22px; }
-  .party { flex: 1; border: 1px solid #e5e1e2; border-radius: 6px; padding: 10px 12px; }
+  .doc-type {
+    display: inline-block; font-size: 18px; font-weight: 800; letter-spacing: 1.5px;
+    color: #ffffff; background: var(--primary, #0B1445); padding: 4px 12px;
+    border-bottom: 3px solid var(--accent, #DC1414); border-radius: 4px; margin: 0 0 8px;
+  }
+  .logo { max-height: 70px; max-width: 140px; object-fit: contain; }
+  .parties { display: flex; gap: 24px; margin-top: 18px; }
+  .party { flex: 1; border: 1px solid #dbe2ea; border-top: 3px solid var(--primary, #0B1445); border-radius: 6px; padding: 10px 12px; }
   .party h2 {
     font-size: 9px; text-transform: uppercase; letter-spacing: 1px;
-    margin: 0 0 6px; color: #6b6166; font-weight: 700;
+    margin: 0 0 6px; color: var(--accent, #DC1414); font-weight: 700;
   }
   table { width: 100%; border-collapse: collapse; margin-top: 20px; }
   th {
     text-align: left; font-size: 9px; text-transform: uppercase; letter-spacing: 0.6px;
-    padding: 7px 8px; background: #f4f2f3; border-bottom: 1.5px solid #d9d4d6;
+    padding: 8px 8px; background: var(--primary, #0B1445); color: #ffffff;
+    border-bottom: 2.5px solid var(--accent, #DC1414);
   }
-  td { padding: 7px 8px; border-bottom: 1px solid #eeebec; vertical-align: top; }
+  td { padding: 7px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
   .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .totals { margin-top: 14px; margin-left: auto; width: 46%; }
+  .totals { margin-top: 14px; margin-left: auto; width: 48%; }
   .totals td { border: none; padding: 4px 8px; }
   .totals .grand td {
-    border-top: 1.5px solid #1a1518; font-weight: 800; font-size: 13px; padding-top: 8px;
+    border-top: 2px solid var(--primary, #0B1445);
+    border-bottom: 2px solid var(--accent, #DC1414);
+    color: var(--primary, #0B1445);
+    font-weight: 800; font-size: 13px; padding: 8px;
   }
   .notes { margin-top: 26px; }
   .notes h2 {
@@ -96,21 +109,28 @@
         '</td><td class="num">' + money(value) + "</td></tr>";
     };
 
-    var totals = totalRow("Subtotal", d.subtotal);
+    var totals = totalRow("Subtotal (Excl. VAT)", d.subtotal);
     if (d.discountAmount && Number(d.discountAmount) !== 0) {
-      totals += totalRow("Discount", "-" + d.discountAmount);
+      totals += totalRow("Less: Discount", "-" + d.discountAmount);
+      if (d.taxableAmount != null) {
+        totals += totalRow("Taxable Value (Excl. VAT)", d.taxableAmount);
+      }
     }
     totals += totalRow("VAT (" + esc(d.vatRate) + "%)", d.vatAmount);
-    totals += totalRow("Total", d.totalAmount, "grand");
+    totals += totalRow("Total (Incl. VAT)", d.totalAmount, "grand");
     if (d.amountPaid != null) totals += totalRow("Paid", d.amountPaid);
     if (d.amountDue != null) totals += totalRow("Balance due", d.amountDue);
 
+    var theme = d.theme || {};
+    if (theme.primaryColor) document.documentElement.style.setProperty("--primary", theme.primaryColor);
+    if (theme.accentColor) document.documentElement.style.setProperty("--accent", theme.accentColor);
+
     document.getElementById("root").innerHTML =
       (d.watermark ? '<div class="watermark">' + esc(d.watermark) + "</div>" : "") +
-      '<div class="sheet"><header><div>' +
-        (d.issuer && d.issuer.logoUrl ? '<img class="logo" src="' + esc(d.issuer.logoUrl) + '" alt="" />' : "") +
-        '<div class="issuer-name">' + esc((d.issuer || {}).legalName || (d.issuer || {}).name) + "</div>" +
-        '<div class="muted">' + esc((d.issuer || {}).address || "") + "</div>" +
+      '<div class="sheet"><div class="brand-bar"></div><header><div class="issuer-brand">' +
+        (d.issuer && d.issuer.logoUrl ? '<img class="logo" src="' + esc(d.issuer.logoUrl) + '" alt="Company logo" />' : "") +
+        '<div><div class="issuer-name">' + esc((d.issuer || {}).legalName || (d.issuer || {}).name) + "</div>" +
+        '<div class="muted">' + esc((d.issuer || {}).address || "") + "</div></div>" +
       '</div><div class="meta">' +
         '<div class="doc-type">' + esc(d.docType) + "</div>" +
         "<div><strong>" + esc(d.documentNumber) + "</strong></div>" +
