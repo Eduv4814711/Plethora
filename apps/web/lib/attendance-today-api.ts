@@ -27,8 +27,17 @@ export interface GuardAttendanceItem {
   scheduledEndTime: string;
   clockInTime: string | null;
   clockOutTime: string | null;
+  rawClockInTime?: string | null;
+  rawClockOutTime?: string | null;
+  payableStartTime?: string | null;
+  payableEndTime?: string | null;
   hoursWorked: number | null;
   overtimeHours: number | null;
+  shortTimeHours?: number;
+  overtimeApproved?: boolean;
+  isNightShift?: boolean;
+  exceptionReason?: string | null;
+  attendanceStatusRaw?: string | null;
   status: ControllerAttendanceStatus;
   late: boolean;
   earlyDeparture: boolean;
@@ -257,4 +266,25 @@ export async function fetchAvailableGuards(token: string): Promise<AvailableGuar
     status: e.status,
     phone: e.phone ?? null,
   }));
+}
+
+export async function setAttendanceOvertimeApproval(
+  token: string,
+  attendanceId: string,
+  approved: boolean,
+  reason?: string
+) {
+  const res = await fetch(`${API_BASE}/attendance/${attendanceId}/overtime-approval`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ approved, reason }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || err.error || "Failed to update overtime approval");
+  }
+  return res.json();
 }

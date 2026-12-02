@@ -281,11 +281,13 @@ export type SiteTimesheet = {
     employeeId: string;
     guardName: string;
     employeeNumber: string;
+    regulatoryProfile?: string;
     basicHours: number;
     overtimeHours: number;
     sundayHours: number;
     sundayDoubleHours: number;
     publicHolidayHours: number;
+    shortTimeHours?: number;
     nightShiftHours: number;
     nightShiftCount: number;
     nightAllowanceTotalRand: number;
@@ -293,6 +295,7 @@ export type SiteTimesheet = {
     flags: Array<{ code: string; severity: string; message: string; dateKey: string }>;
   }>;
   nightShiftAllowanceCount?: number;
+  shortTimeTotalHours?: number;
   complianceFlagsCount?: number;
   totals: {
     dayShifts: number;

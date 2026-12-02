@@ -102,7 +102,7 @@ describe("payroll export adapters", () => {
     expect(rows.length).toBe(2);
     expect(rows[0].startsWith("Company;PayPeriodEnd;EmployeeCode;")).toBe(true);
     expect(rows[1]).toContain(";25-09-2026;SAGE-001;");
-    expect(rows[1]).toContain(";CC-100;160.00;12.50;8.00;0.00;24.00;8.00;0.00;0.00;0.00;0.00;16");
+    expect(rows[1]).toContain(";CC-100;160.00;12.50;8.00;0.00;24.00;0;0.00;8.00;0.00;0.00;0.00;0.00;16");
   });
 
   it("renders SAGE_300_PEOPLE transactions respecting custom pay code mappings and yyyyMMdd dates", () => {
@@ -207,5 +207,49 @@ describe("payroll export adapters", () => {
     );
     const parsed = JSON.parse(webhook.content);
     expect(parsed.totals.sundayDoubleHours).toBe(6);
+  });
+
+  it("emits shortTimeHours (code 1050) and nightShiftCount (code 1045) across adapters", () => {
+    const lineWithShortAndNight: NormalizedExportLine = {
+      ...sampleLine,
+      shortTimeHours: 4.5,
+      nightShiftCount: 3,
+    };
+
+    const bcZa = renderPayrollExport(
+      baseContext({ provider: "SAGE_BUSINESS_CLOUD_ZA" }),
+      [lineWithShortAndNight]
+    );
+    expect(bcZa.content).toContain(",1050,Short Time Hours,4.50");
+    expect(bcZa.content).toContain(",1045,Night Shift Allowance Shifts,3");
+
+    const vip = renderPayrollExport(
+      baseContext({ provider: "SAGE_VIP", delimiter: ";" }),
+      [lineWithShortAndNight]
+    );
+    expect(vip.content).toContain(";NightShiftCount;ShortTimeHours;");
+    expect(vip.content).toContain(";24.00;3;4.50;");
+
+    const s300 = renderPayrollExport(
+      baseContext({ provider: "SAGE_300_PEOPLE" }),
+      [lineWithShortAndNight]
+    );
+    expect(s300.content).toContain(",1050,SHORT_TIME_HRS,");
+    expect(s300.content).toContain(",1045,NIGHT_SHIFT_CNT,");
+
+    const generic = renderPayrollExport(
+      baseContext({ provider: "GENERIC_CSV", delimiter: "|" }),
+      [lineWithShortAndNight]
+    );
+    expect(generic.content).toContain("|Night Shift Count|Short Time Hours|");
+    expect(generic.content).toContain("|24.00|3|4.50|");
+
+    const webhook = renderPayrollExport(
+      baseContext({ provider: "JSON_WEBHOOK" }),
+      [lineWithShortAndNight]
+    );
+    const parsed = JSON.parse(webhook.content);
+    expect(parsed.totals.shortTimeHours).toBe(4.5);
+    expect(parsed.totals.nightShiftCount).toBe(3);
   });
 });

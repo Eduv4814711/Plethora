@@ -56,9 +56,13 @@ const businessSettingsSchema = z.object({
   psiraEnforcementMode: z.enum(["BLOCK", "WARN", "OFF"]).optional(),
   averagingEnabled: z.boolean().optional(),
   averagingWeeks: z.number().int().min(2).max(16).optional(),
-  overnightBoundaryMode: z.enum(["shift_start_day", "midnight_split"]).optional(),
+  overnightBoundaryMode: z.enum(["majority_day", "shift_start_day", "midnight_split"]).optional(),
   sundayDoubleRateSplit: z.boolean().optional(),
   fortnightlyRestEnabled: z.boolean().optional(),
+  earlyGraceMinutes: z.number().int().min(0).max(60).optional(),
+  lateGraceMinutes: z.number().int().min(0).max(60).optional(),
+  requireOvertimeApproval: z.boolean().optional(),
+  bceaEarningsThresholdRand: z.number().min(0).optional(),
 });
 
 const updateSettingsSchema = z.object({

@@ -13,13 +13,17 @@ const COMPONENT_FIELDS: Array<{
   key: keyof PayCodeMapping;
   codeName: string;
   getValue: (line: NormalizedExportLine) => number;
+  isCount?: boolean;
+  defaultCode?: string;
 }> = [
   { key: "regularHours", codeName: "REG_HRS", getValue: (l) => l.basicHours },
   { key: "overtimeHours", codeName: "OT_15_HRS", getValue: (l) => l.overtimeHours },
   { key: "sundayHours", codeName: "SUN_HRS", getValue: (l) => l.sundayHours },
-  { key: "sundayDoubleHours", codeName: "SUN_2X_HRS", getValue: (l) => l.sundayDoubleHours ?? 0 },
+  { key: "sundayDoubleHours", codeName: "SUN_2X_HRS", getValue: (l) => l.sundayDoubleHours ?? 0, defaultCode: "1025" },
   { key: "publicHolidayHours", codeName: "PH_HRS", getValue: (l) => l.publicHolidayHours },
   { key: "nightShiftHours", codeName: "NIGHT_ALLOW_HRS", getValue: (l) => l.nightShiftHours },
+  { key: "nightShiftCount", codeName: "NIGHT_SHIFT_CNT", getValue: (l) => l.nightShiftCount ?? 0, isCount: true, defaultCode: "1045" },
+  { key: "shortTimeHours", codeName: "SHORT_TIME_HRS", getValue: (l) => l.shortTimeHours ?? 0, defaultCode: "1050" },
   { key: "annualLeaveHours", codeName: "LEAVE_ANNUAL_HRS", getValue: (l) => l.annualLeaveHours },
   { key: "sickLeaveHours", codeName: "LEAVE_SICK_HRS", getValue: (l) => l.sickLeaveHours },
   { key: "familyLeaveHours", codeName: "LEAVE_FAMILY_HRS", getValue: (l) => l.familyLeaveHours },
@@ -67,11 +71,11 @@ export function renderSage300People(
         line.externalPayrollCode,
         line.employeeFullName,
         line.costCenterCode ?? "",
-        context.codeMapping[comp.key] ?? (comp.key === "sundayDoubleHours" ? "1025" : ""),
+        context.codeMapping[comp.key] ?? comp.defaultCode ?? "",
         comp.codeName,
         periodStartFormatted,
         periodEndFormatted,
-        formatHours(value),
+        comp.isCount ? String(Math.round(value)) : formatHours(value),
         ...customCols.map((c) => resolveCustomColumnValue(c, context, line)),
       ]);
     }

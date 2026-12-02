@@ -13,15 +13,19 @@ interface ComponentDef {
   key: keyof PayCodeMapping;
   label: string;
   getValue: (line: NormalizedExportLine) => number;
+  isCount?: boolean;
+  defaultCode?: string;
 }
 
 const COMPONENTS: ComponentDef[] = [
   { key: "regularHours", label: "Ordinary Hours", getValue: (l) => l.basicHours },
   { key: "overtimeHours", label: "Overtime 1.5x Hours", getValue: (l) => l.overtimeHours },
   { key: "sundayHours", label: "Sunday Hours", getValue: (l) => l.sundayHours },
-  { key: "sundayDoubleHours", label: "Sunday Double-Time Hours", getValue: (l) => l.sundayDoubleHours ?? 0 },
+  { key: "sundayDoubleHours", label: "Sunday Double-Time Hours", getValue: (l) => l.sundayDoubleHours ?? 0, defaultCode: "1025" },
   { key: "publicHolidayHours", label: "Public Holiday Hours", getValue: (l) => l.publicHolidayHours },
   { key: "nightShiftHours", label: "Night Shift Allowance Hours", getValue: (l) => l.nightShiftHours },
+  { key: "nightShiftCount", label: "Night Shift Allowance Shifts", getValue: (l) => l.nightShiftCount ?? 0, isCount: true, defaultCode: "1045" },
+  { key: "shortTimeHours", label: "Short Time Hours", getValue: (l) => l.shortTimeHours ?? 0, defaultCode: "1050" },
   { key: "annualLeaveHours", label: "Annual Leave Hours", getValue: (l) => l.annualLeaveHours },
   { key: "sickLeaveHours", label: "Sick Leave Hours", getValue: (l) => l.sickLeaveHours },
   { key: "familyLeaveHours", label: "Family Responsibility Leave Hours", getValue: (l) => l.familyLeaveHours },
@@ -69,9 +73,9 @@ export function renderSageBusinessCloudZa(
         periodEndFormatted,
         line.costCenterCode ?? "",
         line.siteName ?? "Consolidated",
-        context.codeMapping[comp.key] ?? (comp.key === "sundayDoubleHours" ? "1025" : ""),
+        context.codeMapping[comp.key] ?? comp.defaultCode ?? "",
         comp.label,
-        formatHours(hours),
+        comp.isCount ? String(Math.round(hours)) : formatHours(hours),
         ...customCols.map((c) => resolveCustomColumnValue(c, context, line)),
       ]);
     }

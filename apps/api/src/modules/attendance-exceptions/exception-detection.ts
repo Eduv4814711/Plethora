@@ -233,6 +233,71 @@ export function detectExceptionsForShift(
   return out;
 }
 
+export type RestCheckShift = {
+  shiftId: string;
+  employeeId: string | null;
+  siteId: string | null;
+  startTime: Date;
+  endTime: Date;
+};
+
+/**
+ * Detects BCEA/NBCPSS daily rest violations (<12h gap between consecutive shifts across sites)
+ * and back-to-back 24h double shifts (<2h gap).
+ */
+export function detectRestViolations(
+  shifts: RestCheckShift[],
+  minRestHours = 12
+): Array<{
+  shiftId: string;
+  employeeId: string;
+  siteId: string | null;
+  detected: DetectedException;
+}> {
+  const byEmployee = new Map<string, RestCheckShift[]>();
+  for (const s of shifts) {
+    if (!s.employeeId) continue;
+    const list = byEmployee.get(s.employeeId) ?? [];
+    list.push(s);
+    byEmployee.set(s.employeeId, list);
+  }
+
+  const results: Array<{
+    shiftId: string;
+    employeeId: string;
+    siteId: string | null;
+    detected: DetectedException;
+  }> = [];
+
+  for (const [employeeId, list] of byEmployee) {
+    const sorted = [...list].sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const curr = sorted[i];
+      const gapHours = (curr.startTime.getTime() - prev.endTime.getTime()) / 3_600_000;
+      if (gapHours >= 0 && gapHours < minRestHours) {
+        const isDoubleShift = gapHours < 2;
+        const roundedGap = Math.round(gapHours * 10) / 10;
+        results.push({
+          shiftId: curr.shiftId,
+          employeeId,
+          siteId: curr.siteId,
+          detected: {
+            exceptionType: "REST_PERIOD_VIOLATION",
+            severity: isDoubleShift ? "CRITICAL" : "MEDIUM",
+            description: isDoubleShift
+              ? `Back-to-back double shift (${roundedGap}h rest; minimum ${minRestHours}h required under NBCPSS/BCEA)`
+              : `Only ${roundedGap}h rest after previous shift (minimum ${minRestHours}h daily rest required)`,
+            dedupeKey: `REST_PERIOD_VIOLATION:shift:${curr.shiftId}`,
+          },
+        });
+      }
+    }
+  }
+
+  return results;
+}
+
 export function exceptionTypeLabel(type: AttendanceExceptionType): string {
   const labels: Record<AttendanceExceptionType, string> = {
     LATE_ARRIVAL: "Late arrival",
@@ -246,6 +311,7 @@ export function exceptionTypeLabel(type: AttendanceExceptionType): string {
     MANUAL_ADJUSTMENT_REQUIRED: "Manual adjustment required",
     SHIFT_NOT_FOUND: "Shift not found",
     DUPLICATE_CLOCK_EVENT: "Duplicate clock event",
+    REST_PERIOD_VIOLATION: "Rest period violation (<12h)",
   };
   return labels[type] ?? type;
 }

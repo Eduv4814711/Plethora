@@ -878,6 +878,9 @@ function EmployeeForm({
   const [leaveEntitlement, setLeaveEntitlement] = useState("");
   const [noticePeriod, setNoticePeriod] = useState("");
   const [previousService, setPreviousService] = useState("");
+  const [regulatoryProfile, setRegulatoryProfile] = useState<"NBCPSS_GUARD" | "BCEA_STANDARD" | "BCEA_EXEMPT" | "">("");
+  const [annualEarnings, setAnnualEarnings] = useState("");
+  const [workWeekDays, setWorkWeekDays] = useState("");
 
   // PSIRA - security staff
   const [psiraRegistrationNumber, setPsiraNumber] = useState("");
@@ -1030,6 +1033,9 @@ function EmployeeForm({
         leaveEntitlement: leaveEntitlement || undefined,
         noticePeriod: noticePeriod || undefined,
         previousService: previousService || undefined,
+        regulatoryProfile: regulatoryProfile || undefined,
+        annualEarnings: annualEarnings.trim() ? Number(annualEarnings) : undefined,
+        workWeekDays: workWeekDays ? Number(workWeekDays) : undefined,
         psiraRegistrationNumber: psiraRegistrationNumber || undefined,
         psiraRegistrationExpiry: psiraRegistrationExpiry || undefined,
         psiraGrade: psiraGrade || undefined,
@@ -1286,6 +1292,54 @@ function EmployeeForm({
             <input placeholder="Leave entitlement" value={leaveEntitlement} onChange={(e) => setLeaveEntitlement(e.target.value)} className="input-compact" />
             <input placeholder="Notice period" value={noticePeriod} onChange={(e) => setNoticePeriod(e.target.value)} className="input-compact" />
             <input placeholder="Previous service" value={previousService} onChange={(e) => setPreviousService(e.target.value)} className="input-compact sm:col-span-2" />
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px] font-medium uppercase tracking-wider text-security-navy-600">Regulatory Profile</label>
+              <select
+                value={regulatoryProfile}
+                onChange={(e) => setRegulatoryProfile(e.target.value as "NBCPSS_GUARD" | "BCEA_STANDARD" | "BCEA_EXEMPT" | "")}
+                className="input-compact"
+              >
+                <option value="">Auto ({employeeType === "general" ? "BCEA Standard" : "NBCPSS Guard"})</option>
+                <option value="NBCPSS_GUARD">NBCPSS Guard (48h/wk cap)</option>
+                <option value="BCEA_STANDARD">BCEA Standard (45h/wk cap)</option>
+                <option value="BCEA_EXEMPT">BCEA Exempt (&gt;= R269,900.90/yr)</option>
+              </select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px] font-medium uppercase tracking-wider text-security-navy-600">Annual Earnings (ZAR)</label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                placeholder="e.g. 280000 (optional)"
+                value={annualEarnings}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAnnualEarnings(val);
+                  if (Number(val) >= 269900.9 && !regulatoryProfile) {
+                    setRegulatoryProfile("BCEA_EXEMPT");
+                  }
+                }}
+                className="input-compact"
+              />
+              {Number(annualEarnings) >= 269900.9 && (
+                <span className="text-[10px] text-amber-700">
+                  Exceeds May 2026 BCEA threshold (R269,900.90/yr) — OT/Sunday rules exempt.
+                </span>
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px] font-medium uppercase tracking-wider text-security-navy-600">Work Week Days (BCEA)</label>
+              <select
+                value={workWeekDays}
+                onChange={(e) => setWorkWeekDays(e.target.value)}
+                className="input-compact"
+              >
+                <option value="">Default (9h/day for 5d, 12h guard)</option>
+                <option value="5">5-day week (9h daily cap)</option>
+                <option value="6">6-day week (8h daily cap)</option>
+              </select>
+            </div>
           </div>
         </section>
         )}
@@ -1533,6 +1587,9 @@ function EditModal({
   const [leaveEntitlement, setLeaveEntitlement] = useState("");
   const [noticePeriod, setNoticePeriod] = useState("");
   const [previousService, setPreviousService] = useState("");
+  const [regulatoryProfile, setRegulatoryProfile] = useState<"NBCPSS_GUARD" | "BCEA_STANDARD" | "BCEA_EXEMPT" | "">("");
+  const [annualEarnings, setAnnualEarnings] = useState("");
+  const [workWeekDays, setWorkWeekDays] = useState("");
 
   const [psiraRegistrationNumber, setPsiraNumber] = useState("");
   const [psiraRegistrationExpiry, setPsiraExpiryDate] = useState("");
@@ -1644,6 +1701,9 @@ function EditModal({
         setLeaveEntitlement(emp.leaveEntitlement || "");
         setNoticePeriod(emp.noticePeriod || "");
         setPreviousService(emp.previousService || "");
+        setRegulatoryProfile((emp.regulatoryProfile || "") as "NBCPSS_GUARD" | "BCEA_STANDARD" | "BCEA_EXEMPT" | "");
+        setAnnualEarnings(emp.annualEarnings != null ? String(emp.annualEarnings) : "");
+        setWorkWeekDays(emp.workWeekDays != null ? String(emp.workWeekDays) : "");
         setPsiraNumber(emp.psiraRegistrationNumber || "");
         setPsiraExpiryDate(toDateStr(emp.psiraRegistrationExpiry));
         setPsiraGrade(emp.psiraGrade || "");
@@ -1707,6 +1767,9 @@ function EditModal({
         leaveEntitlement: leaveEntitlement || undefined,
         noticePeriod: noticePeriod || undefined,
         previousService: previousService || undefined,
+        regulatoryProfile: regulatoryProfile === "" ? null : regulatoryProfile,
+        annualEarnings: annualEarnings.trim() === "" ? null : Number(annualEarnings),
+        workWeekDays: workWeekDays === "" ? null : Number(workWeekDays),
         psiraRegistrationNumber: psiraRegistrationNumber || undefined,
         psiraRegistrationExpiry: psiraRegistrationExpiry || undefined,
         psiraGrade: psiraGrade || undefined,
@@ -1905,6 +1968,54 @@ function EditModal({
                 <input placeholder="Leave entitlement" value={leaveEntitlement} onChange={(e) => setLeaveEntitlement(e.target.value)} className="input-modern" />
                 <input placeholder="Notice period" value={noticePeriod} onChange={(e) => setNoticePeriod(e.target.value)} className="input-modern" />
                 <input placeholder="Previous service" value={previousService} onChange={(e) => setPreviousService(e.target.value)} className="input-modern sm:col-span-2" />
+                <div className="flex flex-col gap-1">
+                  <label className="text-sm font-medium text-security-navy-600">Regulatory Profile</label>
+                  <select
+                    value={regulatoryProfile}
+                    onChange={(e) => setRegulatoryProfile(e.target.value as "NBCPSS_GUARD" | "BCEA_STANDARD" | "BCEA_EXEMPT" | "")}
+                    className="input-modern"
+                  >
+                    <option value="">Auto ({employeeType === "general" ? "BCEA Standard" : "NBCPSS Guard"})</option>
+                    <option value="NBCPSS_GUARD">NBCPSS Guard (48h/wk cap)</option>
+                    <option value="BCEA_STANDARD">BCEA Standard (45h/wk cap)</option>
+                    <option value="BCEA_EXEMPT">BCEA Exempt (&gt;= R269,900.90/yr)</option>
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-sm font-medium text-security-navy-600">Annual Earnings (ZAR)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    placeholder="e.g. 280000 (optional)"
+                    value={annualEarnings}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAnnualEarnings(val);
+                      if (Number(val) >= 269900.9 && !regulatoryProfile) {
+                        setRegulatoryProfile("BCEA_EXEMPT");
+                      }
+                    }}
+                    className="input-modern"
+                  />
+                  {Number(annualEarnings) >= 269900.9 && (
+                    <span className="text-xs text-amber-700">
+                      Exceeds May 2026 BCEA threshold (R269,900.90/yr) — OT/Sunday rules exempt.
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-sm font-medium text-security-navy-600">Work Week Days (BCEA Standard)</label>
+                  <select
+                    value={workWeekDays}
+                    onChange={(e) => setWorkWeekDays(e.target.value)}
+                    className="input-modern"
+                  >
+                    <option value="">Default (9h/day for 5d, 12h guard)</option>
+                    <option value="5">5-day week (9h daily cap)</option>
+                    <option value="6">6-day week (8h daily cap)</option>
+                  </select>
+                </div>
               </div>
             </section>
             )}

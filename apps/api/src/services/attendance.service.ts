@@ -4,6 +4,15 @@ import { config } from "../lib/config.js";
 import { siteHasGeofence, toGeoNumber, haversineMeters } from "../lib/geo.js";
 import { dateKeyInTimeZone, getCompanyTimezone } from "../lib/timezone.js";
 import { normalizeLeaveDate } from "./leave-availability.service.js";
+import {
+  buildEffectiveHolidaySet,
+  parseLabourComplianceSettings,
+  resolveRegulatoryProfile,
+} from "../lib/sa-labour-rules.config.js";
+import {
+  processSingleShiftAttendance,
+  type ShiftAttendanceResult,
+} from "./attendance-calculation.engine.js";
 
 export class AttendanceValidationError extends Error {
   constructor(message: string) {
@@ -141,4 +150,89 @@ export function assertWithinSiteGeofence(site: Site, lat: number, lng: number): 
       `You must be within ${radius}m of the site to clock in or out. (${Math.round(d)}m away)`
     );
   }
+}
+
+export interface EvaluateShiftAttendanceParams {
+  companyId: string;
+  shiftId: string;
+  scheduledIn: Date;
+  scheduledOut: Date;
+  actualIn: Date | null;
+  actualOut: Date | null;
+  managerApprovedOt?: boolean;
+  employee?: {
+    employeeType?: string | null;
+    bceaSectorOverride?: string | null;
+    regulatoryProfile?: string | null;
+    annualEarnings?: unknown;
+  } | null;
+}
+
+/**
+ * Loads company grace/OT settings, effective SA public holidays, and employee
+ * regulatory profile, then runs the deterministic 4-stage attendance engine.
+ */
+export async function evaluateShiftAttendanceWithCompanyRules(
+  params: EvaluateShiftAttendanceParams
+): Promise<ShiftAttendanceResult> {
+  const minYear = Math.min(params.scheduledIn.getUTCFullYear(), (params.actualIn ?? params.scheduledIn).getUTCFullYear());
+  const maxYear = Math.max(params.scheduledOut.getUTCFullYear(), (params.actualOut ?? params.scheduledOut).getUTCFullYear()) + 1;
+  const years: number[] = [];
+  for (let y = minYear - 1; y <= maxYear; y++) years.push(y);
+
+  const [companyRow, holidays] = await Promise.all([
+    typeof prisma.company?.findUnique === "function"
+      ? prisma.company.findUnique({
+          where: { id: params.companyId },
+          select: { settings: true },
+        })
+      : Promise.resolve(null),
+    typeof prisma.publicHoliday?.findMany === "function"
+      ? prisma.publicHoliday.findMany({
+          where: { companyId: params.companyId },
+          select: { date: true, name: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const settings = parseLabourComplianceSettings(companyRow?.settings);
+  const effectiveHolidays = buildEffectiveHolidaySet(
+    years,
+    holidays.map((h) => ({ date: h.date, name: h.name ?? undefined })),
+    true
+  );
+  const regulatoryProfile = resolveRegulatoryProfile(params.employee ?? {}, companyRow?.settings);
+
+  return processSingleShiftAttendance({
+    shiftId: params.shiftId,
+    regulatoryProfile,
+    scheduledIn: params.scheduledIn,
+    scheduledOut: params.scheduledOut,
+    actualIn: params.actualIn,
+    actualOut: params.actualOut,
+    holidays: effectiveHolidays,
+    managerApprovedOt: Boolean(params.managerApprovedOt),
+    settings,
+  });
+}
+
+export function attendanceFieldsFromEngineResult(result: ShiftAttendanceResult) {
+  const nonOvertimePayable = Math.max(
+    0,
+    Math.round((result.totalPayableHours - result.overtimeHours + Number.EPSILON) * 100) / 100
+  );
+  return {
+    payableStart: result.payableStart,
+    payableEnd: result.payableEnd,
+    logicalShiftDate: new Date(`${result.logicalShiftDate}T00:00:00.000Z`),
+    hoursWorked: nonOvertimePayable,
+    ordinaryHours: result.ordinaryHours,
+    overtimeHours: result.overtimeHours,
+    sundayHours: result.sundayHours,
+    publicHolidayHours: result.publicHolidayHours,
+    shortTimeHours: result.shortTimeHours,
+    isNightShift: result.isNightShift,
+    status: result.status === "EXCEPTION" ? "EXCEPTION" : "completed",
+    exceptionReason: result.exceptionReason,
+  };
 }

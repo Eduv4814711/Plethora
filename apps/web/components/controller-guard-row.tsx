@@ -12,6 +12,7 @@ import {
   adjustAttendance,
   replaceGuard,
   fetchAvailableGuards,
+  setAttendanceOvertimeApproval,
 } from "@/lib/attendance-today-api";
 import {
   getAttendanceReplacementSuggestions,
@@ -118,6 +119,25 @@ export function ControllerGuardRow({ guard, token, onRefresh, onViewMap }: Guard
       onRefresh();
     } catch (err: any) {
       setErrorMsg(err.message || "Failed to clock out");
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleToggleOtApproval = async () => {
+    if (!guard.attendanceId) return;
+    try {
+      setLoadingAction("ot");
+      setErrorMsg(null);
+      await setAttendanceOvertimeApproval(
+        token,
+        guard.attendanceId,
+        !guard.overtimeApproved,
+        !guard.overtimeApproved ? "Manager approved overtime" : "Manager revoked overtime approval"
+      );
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err.message || "Failed to update overtime approval");
     } finally {
       setLoadingAction(null);
     }
@@ -277,11 +297,21 @@ export function ControllerGuardRow({ guard, token, onRefresh, onViewMap }: Guard
             {guard.clockInTime && (
               <span>
                 In: <strong className="text-emerald-700">{guard.clockInTime}</strong>
+                {guard.payableStartTime && guard.rawClockInTime && guard.payableStartTime !== guard.rawClockInTime && (
+                  <span className="ml-1 text-[11px] text-security-navy-500">
+                    (Snapped → {guard.payableStartTime})
+                  </span>
+                )}
               </span>
             )}
             {guard.clockOutTime && (
               <span>
                 Out: <strong className="text-security-navy-800">{guard.clockOutTime}</strong>
+                {guard.payableEndTime && guard.rawClockOutTime && guard.payableEndTime !== guard.rawClockOutTime && (
+                  <span className="ml-1 text-[11px] text-security-navy-500">
+                    (Snapped → {guard.payableEndTime})
+                  </span>
+                )}
               </span>
             )}
             {guard.late && (
@@ -289,9 +319,16 @@ export function ControllerGuardRow({ guard, token, onRefresh, onViewMap }: Guard
                 ({guard.minutesLate}m late)
               </span>
             )}
-            {guard.hoursWorked != null && (
-              <span>{guard.hoursWorked.toFixed(1)} hrs</span>
-            )}
+            {guard.attendanceStatusRaw === "EXCEPTION" ? (
+              <span className="inline-flex items-center rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">
+                EXCEPTION (0.0h payable)
+              </span>
+            ) : guard.hoursWorked != null ? (
+              <span>
+                {guard.hoursWorked.toFixed(1)}h{guard.overtimeHours ? ` + ${guard.overtimeHours.toFixed(1)}h OT` : ""}
+                {guard.shortTimeHours ? ` · ${guard.shortTimeHours.toFixed(1)}h short` : ""}
+              </span>
+            ) : null}
             {guard.clockInLat != null && guard.clockInLng != null && (
               <button
                 type="button"
@@ -380,20 +417,34 @@ export function ControllerGuardRow({ guard, token, onRefresh, onViewMap }: Guard
         )}
 
         {guard.attendanceId && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setCustomIn(guard.clockInTime || "");
-              setCustomOut(guard.clockOutTime || "");
-              setAdjustReason("");
-              setErrorMsg(null);
-              setModalOpen(true);
-            }}
-            className="text-xs text-security-navy-600 hover:text-security-navy-900 min-h-9"
-          >
-            Adjust
-          </Button>
+          <>
+            {guard.clockInTime && guard.clockOutTime && (
+              <Button
+                variant={guard.overtimeApproved ? "primary" : "secondary"}
+                size="sm"
+                loading={loadingAction === "ot"}
+                onClick={handleToggleOtApproval}
+                className="text-xs min-h-9"
+                title="Approve or revoke early/post-shift overtime for this shift"
+              >
+                {guard.overtimeApproved ? "✓ OT Approved" : "Approve OT"}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setCustomIn(guard.clockInTime || "");
+                setCustomOut(guard.clockOutTime || "");
+                setAdjustReason("");
+                setErrorMsg(null);
+                setModalOpen(true);
+              }}
+              className="text-xs text-security-navy-600 hover:text-security-navy-900 min-h-9"
+            >
+              Adjust
+            </Button>
+          </>
         )}
       </div>
 

@@ -9,6 +9,8 @@ import {
   calculateManualEntryHours,
   assertWithinSiteGeofence,
   findApprovedLeaveConflict,
+  evaluateShiftAttendanceWithCompanyRules,
+  attendanceFieldsFromEngineResult,
 } from "../services/attendance.service.js";
 import { evaluateSiteGeofence, siteHasGeofence } from "../lib/geo.js";
 import { AttendanceValidationError } from "../services/attendance.service.js";
@@ -77,6 +79,7 @@ export async function attendanceRoutes(app: FastifyInstance) {
     shiftId: z.string().min(1),
     timestamp: z.string().datetime().optional(),
     reason: z.string().min(3).optional(),
+    deviceId: z.string().max(100).optional(),
   }).and(optionalCoords);
 
   app.post("/quick-clock-in", { preHandler: protect }, async (request, reply) => {
@@ -91,7 +94,7 @@ export async function attendanceRoutes(app: FastifyInstance) {
 
       const user = request.user!;
       const companyId = user.companyId;
-      const { shiftId, timestamp, reason, latitude, longitude } = parsed.data;
+      const { shiftId, timestamp, reason, deviceId, latitude, longitude } = parsed.data;
 
       const shift = await prisma.shift.findFirst({
         where: { id: shiftId, companyId },
@@ -153,6 +156,8 @@ export async function attendanceRoutes(app: FastifyInstance) {
           rec = await tx.attendance.update({
             where: { id: existing.id },
             data: {
+              rawClockIn: existing.rawClockIn ?? clockInTime,
+              deviceId: existing.deviceId ?? deviceId ?? "web-controller",
               clockIn: clockInTime,
               clockInLat: latitude,
               clockInLng: longitude,
@@ -164,6 +169,8 @@ export async function attendanceRoutes(app: FastifyInstance) {
           rec = await tx.attendance.create({
             data: {
               shiftId,
+              rawClockIn: clockInTime,
+              deviceId: deviceId ?? "web-controller",
               clockIn: clockInTime,
               clockInLat: latitude,
               clockInLng: longitude,
@@ -250,6 +257,15 @@ export async function attendanceRoutes(app: FastifyInstance) {
         where: { id: shiftId, companyId },
         include: {
           site: true,
+          employee: {
+            select: {
+              id: true,
+              employeeType: true,
+              bceaSectorOverride: true,
+              regulatoryProfile: true,
+              annualEarnings: true,
+            },
+          },
           attendances: { orderBy: { createdAt: "desc" }, take: 1 },
         },
       });
@@ -296,12 +312,19 @@ export async function attendanceRoutes(app: FastifyInstance) {
         }
       }
 
-      const { hoursWorked, overtimeHours } = calculateHours(
-        attendance.clockIn,
-        clockOutTime,
-        shift.startTime,
-        shift.endTime
-      );
+      const engineResult = await evaluateShiftAttendanceWithCompanyRules({
+        companyId,
+        shiftId: shift.id,
+        scheduledIn: shift.startTime,
+        scheduledOut: shift.endTime,
+        actualIn: attendance.clockIn,
+        actualOut: clockOutTime,
+        managerApprovedOt: attendance.overtimeApproved,
+        employee: shift.employee,
+      });
+      const calcFields = attendanceFieldsFromEngineResult(engineResult);
+      const hoursWorked = calcFields.hoursWorked;
+      const overtimeHours = calcFields.overtimeHours;
 
       const beforeSnapshot = attendanceSnapshot(attendance);
 
@@ -309,18 +332,17 @@ export async function attendanceRoutes(app: FastifyInstance) {
         const rec = await tx.attendance.update({
           where: { id: attendance.id },
           data: {
+            rawClockOut: attendance.rawClockOut ?? clockOutTime,
             clockOut: clockOutTime,
             clockOutLat: latitude,
             clockOutLng: longitude,
-            hoursWorked,
-            overtimeHours,
-            status: "completed",
+            ...calcFields,
           },
         });
 
         await tx.shift.update({
           where: { id: shiftId },
-          data: { status: "completed" },
+          data: { status: engineResult.status === "EXCEPTION" ? "active" : "completed" },
         });
 
         return rec;
@@ -885,6 +907,17 @@ export async function attendanceRoutes(app: FastifyInstance) {
 
     const shift = await prisma.shift.findFirst({
       where: { id: shiftId, companyId },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            employeeType: true,
+            bceaSectorOverride: true,
+            regulatoryProfile: true,
+            annualEarnings: true,
+          },
+        },
+      },
     });
 
     if (!shift) {
@@ -934,12 +967,18 @@ export async function attendanceRoutes(app: FastifyInstance) {
       });
     }
 
-    const { hoursWorked, overtimeHours } = calculateHours(
-      clockIn,
-      clockOut,
-      shift.startTime,
-      shift.endTime
-    );
+    const existingAttBefore = await prisma.attendance.findFirst({ where: { shiftId } });
+    const engineResult = await evaluateShiftAttendanceWithCompanyRules({
+      companyId,
+      shiftId,
+      scheduledIn: shift.startTime,
+      scheduledOut: shift.endTime,
+      actualIn: clockIn,
+      actualOut: clockOut,
+      managerApprovedOt: existingAttBefore?.overtimeApproved ?? false,
+      employee: shift.employee,
+    });
+    const calcFields = attendanceFieldsFromEngineResult(engineResult);
 
     const attendance = await prisma.$transaction(async (tx) => {
       const existingAtt = await tx.attendance.findFirst({ where: { shiftId } });
@@ -947,11 +986,26 @@ export async function attendanceRoutes(app: FastifyInstance) {
       const rec = existingAtt
         ? await tx.attendance.update({
             where: { id: existingAtt.id },
-            data: { clockIn, clockOut, hoursWorked, overtimeHours, status: "completed", source: "manual" },
+            data: {
+              rawClockIn: existingAtt.rawClockIn ?? clockIn,
+              rawClockOut: existingAtt.rawClockOut ?? clockOut,
+              clockIn,
+              clockOut,
+              ...calcFields,
+              source: "manual",
+            },
             include: attInclude,
           })
         : await tx.attendance.create({
-            data: { shiftId, clockIn, clockOut, hoursWorked, overtimeHours, status: "completed", source: "manual" },
+            data: {
+              shiftId,
+              rawClockIn: clockIn,
+              rawClockOut: clockOut,
+              clockIn,
+              clockOut,
+              ...calcFields,
+              source: "manual",
+            },
             include: attInclude,
           });
       await tx.shift.update({ where: { id: shiftId }, data: { status: "completed" } });
@@ -1011,6 +1065,7 @@ export async function attendanceRoutes(app: FastifyInstance) {
         }
         const attInclude = { shift: { include: { employee: { select: { id: true, firstName: true, lastName: true } }, site: true } } };
         const attData = {
+          rawClockIn: existingAtt?.rawClockIn ?? now,
           clockIn: now,
           status: "clocked_in",
           clockInLat: lat !== undefined ? lat : undefined,
@@ -1089,7 +1144,22 @@ export async function attendanceRoutes(app: FastifyInstance) {
         id: parsed.data.attendanceId,
         shift: { companyId: user.companyId },
       },
-      include: { shift: { include: { site: true, employee: { select: { geofenceExempt: true } } } } },
+      include: {
+        shift: {
+          include: {
+            site: true,
+            employee: {
+              select: {
+                geofenceExempt: true,
+                employeeType: true,
+                bceaSectorOverride: true,
+                regulatoryProfile: true,
+                annualEarnings: true,
+              },
+            },
+          },
+        },
+      },
     });
 
     if (!attendance) {
@@ -1146,22 +1216,28 @@ export async function attendanceRoutes(app: FastifyInstance) {
     }
 
     const now = new Date();
-    const { hoursWorked, overtimeHours } = calculateHours(
-      attendance.clockIn,
-      now,
-      attendance.shift.startTime,
-      attendance.shift.endTime
-    );
+    const engineResult = await evaluateShiftAttendanceWithCompanyRules({
+      companyId: user.companyId,
+      shiftId: attendance.shiftId,
+      scheduledIn: attendance.shift.startTime,
+      scheduledOut: attendance.shift.endTime,
+      actualIn: attendance.clockIn,
+      actualOut: now,
+      managerApprovedOt: attendance.overtimeApproved,
+      employee: attendance.shift.employee,
+    });
+    const calcFields = attendanceFieldsFromEngineResult(engineResult);
+    const hoursWorked = calcFields.hoursWorked;
+    const overtimeHours = calcFields.overtimeHours;
     const geoEval = outSite && outLat !== undefined && outLng !== undefined ? evaluateSiteGeofence(outSite, outLat, outLng) : null;
 
     const updated = await prisma.$transaction(async (tx) => {
       const rec = await tx.attendance.update({
         where: { id: parsed.data.attendanceId },
         data: {
+          rawClockOut: attendance.rawClockOut ?? now,
           clockOut: now,
-          hoursWorked,
-          overtimeHours,
-          status: "completed",
+          ...calcFields,
           clockOutLat: outLat !== undefined ? outLat : undefined,
           clockOutLng: outLng !== undefined ? outLng : undefined,
           ...(geoEval
@@ -1226,7 +1302,22 @@ export async function attendanceRoutes(app: FastifyInstance) {
         clockOut: null,
         status: "clocked_in",
       },
-      include: { shift: { include: { site: true, employee: { select: { geofenceExempt: true } } } } },
+      include: {
+        shift: {
+          include: {
+            site: true,
+            employee: {
+              select: {
+                geofenceExempt: true,
+                employeeType: true,
+                bceaSectorOverride: true,
+                regulatoryProfile: true,
+                annualEarnings: true,
+              },
+            },
+          },
+        },
+      },
     });
 
     if (!attendance) {
@@ -1279,12 +1370,19 @@ export async function attendanceRoutes(app: FastifyInstance) {
     }
 
     const now = new Date();
-    const { hoursWorked, overtimeHours } = calculateHours(
-      attendance.clockIn,
-      now,
-      attendance.shift.startTime,
-      attendance.shift.endTime
-    );
+    const engineResult = await evaluateShiftAttendanceWithCompanyRules({
+      companyId: user.companyId,
+      shiftId: attendance.shiftId,
+      scheduledIn: attendance.shift.startTime,
+      scheduledOut: attendance.shift.endTime,
+      actualIn: attendance.clockIn,
+      actualOut: now,
+      managerApprovedOt: attendance.overtimeApproved,
+      employee: attendance.shift.employee,
+    });
+    const calcFields = attendanceFieldsFromEngineResult(engineResult);
+    const hoursWorked = calcFields.hoursWorked;
+    const overtimeHours = calcFields.overtimeHours;
     const geoEval =
       byShiftSite && byShiftLat !== undefined && byShiftLng !== undefined
         ? evaluateSiteGeofence(byShiftSite, byShiftLat, byShiftLng)
@@ -1294,10 +1392,9 @@ export async function attendanceRoutes(app: FastifyInstance) {
       const rec = await tx.attendance.update({
         where: { id: attendance.id },
         data: {
+          rawClockOut: attendance.rawClockOut ?? now,
           clockOut: now,
-          hoursWorked,
-          overtimeHours,
-          status: "completed",
+          ...calcFields,
           clockOutLat: byShiftLat !== undefined ? byShiftLat : undefined,
           clockOutLng: byShiftLng !== undefined ? byShiftLng : undefined,
           ...(geoEval
@@ -1397,8 +1494,43 @@ export async function attendanceRoutes(app: FastifyInstance) {
     const { hoursWorked, overtimeHours } = calculateManualEntryHours(clockIn, clockOut);
 
     const { shift, attendance } = await prisma.$transaction(async (tx) => {
-      const shift = await tx.shift.create({ data: { companyId, employeeId, siteId: post.siteId, shiftType: post.coverageRequirements[0]?.shiftTypeCode ?? "day", legacyPostName: post.name, startTime: clockIn, endTime: clockOut, status: "completed" } });
-      const attendance = await tx.attendance.create({ data: { shiftId: shift.id, clockIn, clockOut, hoursWorked, overtimeHours, status: "completed", source: "manual" }, include: { shift: { include: { employee: { select: { id: true, firstName: true, lastName: true } }, site: true } } } });
+      const shift = await tx.shift.create({
+        data: {
+          companyId,
+          employeeId,
+          siteId: post.siteId,
+          shiftType: post.coverageRequirements[0]?.shiftTypeCode ?? "day",
+          legacyPostName: post.name,
+          startTime: clockIn,
+          endTime: clockOut,
+          status: "completed",
+        },
+      });
+      const engineResult = await evaluateShiftAttendanceWithCompanyRules({
+        companyId,
+        shiftId: shift.id,
+        scheduledIn: clockIn,
+        scheduledOut: new Date(clockIn.getTime() + hoursWorked * 3_600_000),
+        actualIn: clockIn,
+        actualOut: clockOut,
+        managerApprovedOt: overtimeHours > 0,
+        employee,
+      });
+      const calcFields = attendanceFieldsFromEngineResult(engineResult);
+      const attendance = await tx.attendance.create({
+        data: {
+          shiftId: shift.id,
+          rawClockIn: clockIn,
+          rawClockOut: clockOut,
+          clockIn,
+          clockOut,
+          ...calcFields,
+          hoursWorked,
+          overtimeHours,
+          source: "manual",
+        },
+        include: { shift: { include: { employee: { select: { id: true, firstName: true, lastName: true } }, site: true } } },
+      });
       return { shift, attendance };
     });
 
@@ -1428,7 +1560,17 @@ export async function attendanceRoutes(app: FastifyInstance) {
       include: {
         shift: {
           include: {
-            employee: { select: { id: true, firstName: true, lastName: true } },
+            employee: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                employeeType: true,
+                bceaSectorOverride: true,
+                regulatoryProfile: true,
+                annualEarnings: true,
+              },
+            },
             site: true,
           },
         },
@@ -1472,7 +1614,17 @@ export async function attendanceRoutes(app: FastifyInstance) {
       include: {
         shift: {
           include: {
-            employee: { select: { id: true, firstName: true, lastName: true } },
+            employee: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                employeeType: true,
+                bceaSectorOverride: true,
+                regulatoryProfile: true,
+                annualEarnings: true,
+              },
+            },
             site: true,
           },
         },
@@ -1512,23 +1664,23 @@ export async function attendanceRoutes(app: FastifyInstance) {
 
     const beforeSnapshot = attendanceSnapshot(attendance);
 
-    const updateData: {
-      clockIn?: Date | null;
-      clockOut?: Date | null;
-      hoursWorked?: number | null;
-      overtimeHours?: number | null;
-      status?: string;
-    } = {};
+    const updateData: Record<string, unknown> = {};
     let newClockIn = attendance.clockIn ? new Date(attendance.clockIn) : null;
     let newClockOut = attendance.clockOut ? new Date(attendance.clockOut) : null;
 
     if (parsed.data.clockIn !== undefined) {
       newClockIn = parsed.data.clockIn ? new Date(parsed.data.clockIn) : null;
       updateData.clockIn = newClockIn;
+      if (attendance.rawClockIn == null && newClockIn) {
+        updateData.rawClockIn = newClockIn;
+      }
     }
     if (parsed.data.clockOut !== undefined) {
       newClockOut = parsed.data.clockOut ? new Date(parsed.data.clockOut) : null;
       updateData.clockOut = newClockOut;
+      if (attendance.rawClockOut == null && newClockOut) {
+        updateData.rawClockOut = newClockOut;
+      }
     }
 
     if (newClockOut && !newClockIn) {
@@ -1546,26 +1698,61 @@ export async function attendanceRoutes(app: FastifyInstance) {
     }
 
     if (newClockIn && newClockOut) {
-      const { hoursWorked, overtimeHours } =
-        attendance.source === "manual"
-          ? calculateManualEntryHours(newClockIn, newClockOut)
-          : calculateHours(
-              newClockIn,
-              newClockOut,
-              attendance.shift.startTime,
-              attendance.shift.endTime
-            );
-      updateData.hoursWorked = hoursWorked;
-      updateData.overtimeHours = overtimeHours;
-      updateData.status = "completed";
+      if (attendance.source === "manual") {
+        const manual = calculateManualEntryHours(newClockIn, newClockOut);
+        Object.assign(updateData, {
+          hoursWorked: manual.hoursWorked,
+          overtimeHours: manual.overtimeHours,
+          ordinaryHours: manual.hoursWorked,
+          sundayHours: 0,
+          publicHolidayHours: 0,
+          shortTimeHours: 0,
+          payableStart: newClockIn,
+          payableEnd: newClockOut,
+          status: "completed",
+          exceptionReason: null,
+        });
+      } else {
+        const engineResult = await evaluateShiftAttendanceWithCompanyRules({
+          companyId: user.companyId,
+          shiftId: attendance.shiftId,
+          scheduledIn: attendance.shift.startTime,
+          scheduledOut: attendance.shift.endTime,
+          actualIn: newClockIn,
+          actualOut: newClockOut,
+          managerApprovedOt: attendance.overtimeApproved,
+          employee: attendance.shift.employee,
+        });
+        Object.assign(updateData, attendanceFieldsFromEngineResult(engineResult));
+      }
     } else if (newClockIn && !newClockOut) {
-      updateData.hoursWorked = null;
-      updateData.overtimeHours = null;
-      updateData.status = "clocked_in";
+      Object.assign(updateData, {
+        hoursWorked: null,
+        overtimeHours: null,
+        ordinaryHours: 0,
+        sundayHours: 0,
+        publicHolidayHours: 0,
+        shortTimeHours: 0,
+        payableStart: null,
+        payableEnd: null,
+        isNightShift: false,
+        status: "clocked_in",
+        exceptionReason: null,
+      });
     } else {
-      updateData.hoursWorked = null;
-      updateData.overtimeHours = null;
-      updateData.status = "pending";
+      Object.assign(updateData, {
+        hoursWorked: null,
+        overtimeHours: null,
+        ordinaryHours: 0,
+        sundayHours: 0,
+        publicHolidayHours: 0,
+        shortTimeHours: 0,
+        payableStart: null,
+        payableEnd: null,
+        isNightShift: false,
+        status: "pending",
+        exceptionReason: null,
+      });
     }
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -1627,6 +1814,135 @@ export async function attendanceRoutes(app: FastifyInstance) {
 
     triggerPostClockExceptionSync(user.companyId, attendance.shift.siteId);
 
+    return reply.send(updated);
+  });
+
+  app.patch("/:id/overtime-approval", { preHandler: updateAttendanceProtect }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const schema = z.object({
+      approved: z.boolean(),
+      reason: z.string().max(500).optional(),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "Validation error",
+        message: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const user = request.user!;
+    const attendance = await prisma.attendance.findFirst({
+      where: { id, shift: { companyId: user.companyId } },
+      include: {
+        shift: {
+          include: {
+            employee: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                employeeType: true,
+                bceaSectorOverride: true,
+                regulatoryProfile: true,
+                annualEarnings: true,
+              },
+            },
+            site: true,
+          },
+        },
+      },
+    });
+    if (!attendance) {
+      return reply.code(404).send({ error: "Attendance record not found" });
+    }
+    if (attendance.shift.status === "verified") {
+      return reply.code(400).send({
+        error: "Cannot edit",
+        message: "Verified shift attendance cannot be modified",
+      });
+    }
+
+    const exportedLine = await prisma.payrollExportLine.findFirst({
+      where: {
+        employeeId: attendance.shift.employeeId,
+        batch: {
+          companyId: user.companyId,
+          status: { in: ["LOCKED", "EXPORTED"] },
+          periodStart: { lte: attendance.shift.endTime },
+          periodEnd: { gte: attendance.shift.startTime },
+        },
+      },
+      select: { id: true, batch: { select: { status: true } } },
+    });
+
+    if (exportedLine) {
+      return reply.code(400).send({
+        error: "Cannot edit",
+        message: `Attendance is included in a ${exportedLine.batch.status.toLowerCase()} payroll export batch`,
+      });
+    }
+
+    const beforeSnapshot = attendanceSnapshot(attendance);
+    const now = new Date();
+    const updateData: Record<string, unknown> = {
+      overtimeApproved: parsed.data.approved,
+      overtimeApprovedById: parsed.data.approved ? user.sub : null,
+      overtimeApprovedAt: parsed.data.approved ? now : null,
+    };
+
+    if (attendance.clockIn && attendance.clockOut) {
+      const engineResult = await evaluateShiftAttendanceWithCompanyRules({
+        companyId: user.companyId,
+        shiftId: attendance.shiftId,
+        scheduledIn: attendance.shift.startTime,
+        scheduledOut: attendance.shift.endTime,
+        actualIn: attendance.clockIn,
+        actualOut: attendance.clockOut,
+        managerApprovedOt: parsed.data.approved,
+        employee: attendance.shift.employee,
+      });
+      Object.assign(updateData, attendanceFieldsFromEngineResult(engineResult));
+    }
+
+    const updated = await prisma.attendance.update({
+      where: { id },
+      data: updateData,
+      include: {
+        shift: {
+          include: {
+            employee: { select: { id: true, firstName: true, lastName: true } },
+            site: true,
+          },
+        },
+      },
+    });
+
+    await recordAttendanceEventQuietly({
+      companyId: user.companyId,
+      attendanceId: id,
+      shiftId: attendance.shiftId,
+      employeeId: attendance.shift.employeeId,
+      siteId: attendance.shift.siteId,
+      eventType: "MANUAL_CORRECTION",
+      source: "manual",
+      occurredAt: now,
+      actorUserId: user.sub,
+      reason: parsed.data.reason ?? (parsed.data.approved ? "Manager approved overtime" : "Manager revoked overtime approval"),
+      before: beforeSnapshot,
+      after: attendanceSnapshot(updated),
+    });
+
+    await createAuditLog({
+      userId: user.sub,
+      companyId: user.companyId,
+      action: "attendance.overtime_approval",
+      entityType: "attendance",
+      entityId: id,
+      metadata: { approved: parsed.data.approved, reason: parsed.data.reason ?? null },
+    });
+
+    await syncAttendanceToTimesheetRow(attendance.shift, updated).catch(() => undefined);
     return reply.send(updated);
   });
 }

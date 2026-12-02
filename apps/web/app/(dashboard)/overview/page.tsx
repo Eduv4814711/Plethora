@@ -31,6 +31,8 @@ import {
 } from "recharts";
 import { CHART_PRIMARY, CHART_SECONDARY, CHART_SERIES } from "@/lib/chart-theme";
 import { ComplianceSummaryWidget } from "@/components/dashboard/ComplianceSummaryWidget";
+import { SiteCoverageSlaCard } from "@/components/dashboard/SiteCoverageSlaCard";
+import type { DashboardSlaCoverage } from "@/lib/today-work-list-utils";
 import { useOperationalEvents } from "@/lib/use-operational-events";
 import {
   AlertBanner,
@@ -80,6 +82,7 @@ interface DashboardData {
   shiftsByStatus?: { name: string; value: number }[];
   /** True when the alert list was capped server-side and more remain. */
   operationalAlertsTruncated?: boolean;
+  slaCoverage?: DashboardSlaCoverage;
 }
 
 const defaultGuardsByDay = [
@@ -617,8 +620,9 @@ export default function DashboardPage() {
         </div>
       )}
 
-      <div className="mb-3 shrink-0">
+      <div className="mb-3 shrink-0 space-y-3">
         <ComplianceSummaryWidget />
+        <SiteCoverageSlaCard slaCoverage={data?.slaCoverage} />
       </div>
 
       <section className="mb-2 grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Action items">

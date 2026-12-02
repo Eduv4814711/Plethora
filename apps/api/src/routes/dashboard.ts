@@ -20,6 +20,7 @@ import {
   getGuardsOnDutyByDay as computeGuardsOnDutyByDay,
   getGuardsOnDutyNow,
 } from "../services/dashboard-guards-on-duty.service.js";
+import { computeDashboardSlaCoverage } from "../services/dashboard-coverage.service.js";
 
 export async function dashboardRoutes(app: FastifyInstance) {
   app.get("/", {
@@ -179,7 +180,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
     // Best-effort: refresh contract expiry alerts (non-blocking for dashboard)
     void syncContractExpiryAlerts(companyId).catch(() => undefined);
 
-    const [operationalAlertCounts, exportReadiness, pendingApprovalsInbox, openCriticalIncidents, pendingSiteTimesheetRows] =
+    const [operationalAlertCounts, exportReadiness, pendingApprovalsInbox, openCriticalIncidents, pendingSiteTimesheetRows, slaCoverage] =
       await Promise.all([
         // Site-scoped to match the operationalAlerts list below — otherwise the
         // priority tab counts describe the whole company while the list shows
@@ -203,6 +204,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
             ...(siteIds?.length ? { siteId: { in: siteIds } } : {}),
           },
         }),
+        computeDashboardSlaCoverage(companyId, window.start, window.end, timeZone, siteIds),
       ]);
 
     if (exportReadiness && exportReadiness.openExceptions > 0) {
@@ -407,6 +409,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
       rosteredGuardsOverTime,
       employeesByStatus: employeesByStatusData,
       shiftsByStatus: shiftsByStatusData,
+      slaCoverage,
     });
   });
 }

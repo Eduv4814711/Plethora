@@ -461,9 +461,13 @@ function BusinessSettingsSection({
     psiraEnforcementMode: "WARN" as "BLOCK" | "WARN" | "OFF",
     averagingEnabled: false,
     averagingWeeks: "4",
-    overnightBoundaryMode: "shift_start_day" as "shift_start_day" | "midnight_split",
+    overnightBoundaryMode: "majority_day" as "majority_day" | "shift_start_day" | "midnight_split",
     sundayDoubleRateSplit: false,
     fortnightlyRestEnabled: false,
+    earlyGraceMinutes: "15",
+    lateGraceMinutes: "5",
+    requireOvertimeApproval: true,
+    bceaEarningsThresholdRand: "269900.90",
   });
   const [geoDetecting, setGeoDetecting] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
@@ -501,9 +505,13 @@ function BusinessSettingsSection({
         psiraEnforcementMode: s.psiraEnforcementMode ?? "WARN",
         averagingEnabled: Boolean(s.averagingEnabled),
         averagingWeeks: String(s.averagingWeeks ?? 4),
-        overnightBoundaryMode: s.overnightBoundaryMode ?? "shift_start_day",
+        overnightBoundaryMode: s.overnightBoundaryMode ?? "majority_day",
         sundayDoubleRateSplit: Boolean(s.sundayDoubleRateSplit),
         fortnightlyRestEnabled: Boolean(s.fortnightlyRestEnabled),
+        earlyGraceMinutes: String(s.earlyGraceMinutes ?? 15),
+        lateGraceMinutes: String(s.lateGraceMinutes ?? 5),
+        requireOvertimeApproval: s.requireOvertimeApproval ?? true,
+        bceaEarningsThresholdRand: String(s.bceaEarningsThresholdRand ?? 269900.9),
       });
     }
   }, [settings?.settings]);
@@ -611,6 +619,12 @@ function BusinessSettingsSection({
       overnightBoundaryMode: form.overnightBoundaryMode,
       sundayDoubleRateSplit: form.sundayDoubleRateSplit,
       fortnightlyRestEnabled: form.fortnightlyRestEnabled,
+      earlyGraceMinutes: Math.max(0, Math.min(60, parseInt(form.earlyGraceMinutes, 10) || 0)),
+      lateGraceMinutes: Math.max(0, Math.min(60, parseInt(form.lateGraceMinutes, 10) || 0)),
+      requireOvertimeApproval: form.requireOvertimeApproval,
+      bceaEarningsThresholdRand: Number.isFinite(parseFloat(form.bceaEarningsThresholdRand))
+        ? Math.max(0, parseFloat(form.bceaEarningsThresholdRand))
+        : 269900.9,
     });
   };
 
@@ -1086,13 +1100,14 @@ function BusinessSettingsSection({
                 onChange={(e) =>
                   setForm((f) => ({
                     ...f,
-                    overnightBoundaryMode: e.target.value as "shift_start_day" | "midnight_split",
+                    overnightBoundaryMode: e.target.value as "majority_day" | "shift_start_day" | "midnight_split",
                   }))
                 }
                 className="input-modern w-full"
                 disabled={readOnly}
               >
-                <option value="shift_start_day">Full shift on start date (SA NBCPSS Standard)</option>
+                <option value="majority_day">Majority of hours — BCEA s16(3) (50/50 split stays on start date)</option>
+                <option value="shift_start_day">Full shift on start date (SA NBCPSS Legacy)</option>
                 <option value="midnight_split">Split hours at midnight (Sun/Holiday pro-rata)</option>
               </select>
             </div>
@@ -1113,7 +1128,62 @@ function BusinessSettingsSection({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-security-navy-700 mb-1">
+                Early Punch Grace (mins)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                value={form.earlyGraceMinutes}
+                onChange={(e) => setForm((f) => ({ ...f, earlyGraceMinutes: e.target.value }))}
+                className="input-modern w-full"
+                disabled={readOnly}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-security-navy-700 mb-1">
+                Late Punch Grace (mins)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                value={form.lateGraceMinutes}
+                onChange={(e) => setForm((f) => ({ ...f, lateGraceMinutes: e.target.value }))}
+                className="input-modern w-full"
+                disabled={readOnly}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-security-navy-700 mb-1">
+                BCEA Earnings Threshold (ZAR/yr)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={form.bceaEarningsThresholdRand}
+                onChange={(e) => setForm((f) => ({ ...f, bceaEarningsThresholdRand: e.target.value }))}
+                className="input-modern w-full"
+                disabled={readOnly}
+              />
+            </div>
+          </div>
+
           <div className="space-y-2 pt-1">
+            <label className="flex items-center gap-2 text-xs text-security-navy-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.requireOvertimeApproval}
+                onChange={(e) => setForm((f) => ({ ...f, requireOvertimeApproval: e.target.checked }))}
+                disabled={readOnly}
+                className="rounded border-security-navy-300 text-security-navy-600 focus:ring-security-navy-500"
+              />
+              Require manager approval for early/post-shift overtime (unapproved time clamps to rostered shift)
+            </label>
             <label className="flex items-center gap-2 text-xs text-security-navy-800 cursor-pointer">
               <input
                 type="checkbox"

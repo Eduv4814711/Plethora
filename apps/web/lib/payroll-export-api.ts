@@ -15,6 +15,8 @@ export interface PayCodeMapping {
   sundayHours?: string;
   publicHolidayHours?: string;
   nightShiftHours?: string;
+  nightShiftCount?: string;
+  shortTimeHours?: string;
   annualLeaveHours?: string;
   sickLeaveHours?: string;
   familyLeaveHours?: string;
@@ -64,6 +66,7 @@ export interface ExportReadinessInfo {
   status: "READY" | "PENDING_ATTENDANCE_REVIEW";
   openExceptions: number;
   openCritical: number;
+  unresolvedAttendanceExceptions?: number;
   totalActiveSites: number;
   approvedSiteTimesheets: number;
   unapprovedSiteTimesheets: number;
@@ -84,7 +87,9 @@ export interface ExportLineItem {
   overtimeHours: number | string;
   sundayHours: number | string;
   publicHolidayHours: number | string;
+  shortTimeHours?: number | string;
   nightShiftHours: number | string;
+  nightShiftCount?: number;
   annualLeaveHours: number | string;
   sickLeaveHours: number | string;
   familyLeaveHours: number | string;
@@ -130,7 +135,9 @@ export interface ExportPreviewResponse {
     totalOvertimeHours: number;
     totalSundayHours: number;
     totalPublicHolidayHours: number;
+    totalShortTimeHours?: number;
     totalNightShiftHours: number;
+    totalNightShiftCount?: number;
     totalPaidLeaveHours: number;
     totalUnpaidLeaveHours: number;
   };

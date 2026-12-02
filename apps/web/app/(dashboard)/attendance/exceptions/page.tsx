@@ -83,6 +83,7 @@ export default function AttendanceExceptionsPage() {
   const [actingId, setActingId] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [obNumbers, setObNumbers] = useState<Record<string, string>>({});
+  const [punchTimes, setPunchTimes] = useState<Record<string, { clockIn?: string; clockOut?: string; approveOt?: boolean }>>({});
   const [openActionsId, setOpenActionsId] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [pinPreview, setPinPreview] = useState<AttendanceException | null>(null);
@@ -159,12 +160,28 @@ export default function AttendanceExceptionsPage() {
     setError("");
     setSuccess("");
     try {
+      const p = punchTimes[exception.id];
+      const extra: { resolvedClockIn?: string; resolvedClockOut?: string; overtimeApproved?: boolean } = {};
+      if ((action === "resolve" || action === "approve") && exception.shift?.startTime) {
+        const baseDate = localDateKey(exception.shift.startTime);
+        if (baseDate && p?.clockIn) {
+          extra.resolvedClockIn = new Date(`${baseDate}T${p.clockIn}:00`).toISOString();
+        }
+        if (p?.clockOut) {
+          const baseEndDate = exception.shift.endTime ? localDateKey(exception.shift.endTime) : baseDate;
+          if (baseEndDate) extra.resolvedClockOut = new Date(`${baseEndDate}T${p.clockOut}:00`).toISOString();
+        }
+        if (p?.approveOt !== undefined) {
+          extra.overtimeApproved = p.approveOt;
+        }
+      }
       await reviewAttendanceException(
         token,
         exception.id,
         action,
         notes[exception.id]?.trim() || undefined,
-        obNumbers[exception.id]?.trim() || undefined
+        obNumbers[exception.id]?.trim() || undefined,
+        Object.keys(extra).length > 0 ? extra : undefined
       );
       const actionCopy = ATTENDANCE_EXCEPTION_ACTIONS.find((item) => item.action === action)?.label ?? "Attendance issue updated";
       setSuccess(`${actionCopy}: ${attendanceExceptionCopy(exception.exceptionType).title}.`);
@@ -443,6 +460,63 @@ export default function AttendanceExceptionsPage() {
                             />
                           </label>
                         </div>
+
+                        {(exception.exceptionType === "MISSED_CLOCK_OUT" || exception.exceptionType === "MISSED_CLOCK_IN") && (
+                          <div className="mt-3 rounded-lg border border-security-navy-200 bg-white p-3">
+                            <p className="text-xs font-semibold text-security-navy-900">
+                              Resolve Missing Punch (Preserves Immutable Raw Punch)
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-security-navy-500">
+                              Enter verified clock times before clicking &ldquo;Attendance corrected&rdquo; or &ldquo;Confirm issue&rdquo; to recalculate payable buckets.
+                            </p>
+                            <div className="mt-2 grid gap-2 sm:grid-cols-3 items-center">
+                              {exception.exceptionType === "MISSED_CLOCK_IN" && (
+                                <label className="text-xs text-security-navy-700">
+                                  Verified Clock-In (HH:mm)
+                                  <input
+                                    type="time"
+                                    value={punchTimes[exception.id]?.clockIn ?? ""}
+                                    onChange={(e) =>
+                                      setPunchTimes((cur) => ({
+                                        ...cur,
+                                        [exception.id]: { ...cur[exception.id], clockIn: e.target.value },
+                                      }))
+                                    }
+                                    className="input-modern mt-1 w-full"
+                                  />
+                                </label>
+                              )}
+                              <label className="text-xs text-security-navy-700">
+                                Verified Clock-Out (HH:mm)
+                                <input
+                                  type="time"
+                                  value={punchTimes[exception.id]?.clockOut ?? ""}
+                                  onChange={(e) =>
+                                    setPunchTimes((cur) => ({
+                                      ...cur,
+                                      [exception.id]: { ...cur[exception.id], clockOut: e.target.value },
+                                    }))
+                                  }
+                                  className="input-modern mt-1 w-full"
+                                />
+                              </label>
+                              <label className="flex items-center gap-2 text-xs text-security-navy-800 pt-4 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(punchTimes[exception.id]?.approveOt)}
+                                  onChange={(e) =>
+                                    setPunchTimes((cur) => ({
+                                      ...cur,
+                                      [exception.id]: { ...cur[exception.id], approveOt: e.target.checked },
+                                    }))
+                                  }
+                                  className="rounded border-security-navy-300"
+                                />
+                                Approve extra OT
+                              </label>
+                            </div>
+                          </div>
+                        )}
 
                         {Boolean(obNumbers[exception.id]?.trim() || exception.exceptionType === "OUTSIDE_GEOFENCE" || exception.attendance?.validationStatus === "REJECTED_GEOFENCE") && (
                           <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3">

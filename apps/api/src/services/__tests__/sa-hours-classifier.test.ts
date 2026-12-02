@@ -271,4 +271,48 @@ describe("sa-hours-classifier.service (South African NBCPSS + BCEA compliance)",
     expect(summary.basicHours).toBe(96);
     expect(summary.overtimeHours).toBe(12);
   });
+
+  it("accumulates shortTimeHours and enforces 8h cap on 6-day BCEA_STANDARD week & presence-only BCEA_EXEMPT", () => {
+    const std6 = classifyEmployeePeriodShifts({
+      employeeId: "g-bcea6",
+      defaultCategory: "general",
+      shifts: [
+        {
+          id: "s1",
+          employeeId: "g-bcea6",
+          startTime: sastDate("2026-04-13T08:00:00"),
+          endTime: sastDate("2026-04-13T17:00:00"), // 9h worked on 6-day week -> 8h basic + 1h OT
+          scheduledStartTime: sastDate("2026-04-13T08:00:00"),
+          scheduledEndTime: sastDate("2026-04-13T18:00:00"), // 10h scheduled -> 1h shortTime
+          employeeCategory: "general",
+          workWeekDays: 6,
+        },
+      ],
+      holidays: new Map(),
+      settings: DEFAULT_LABOUR_COMPLIANCE_SETTINGS,
+    });
+    expect(std6.basicHours).toBe(8);
+    expect(std6.overtimeHours).toBe(1);
+    expect(std6.shortTimeHours).toBe(1);
+
+    const exempt = classifyEmployeePeriodShifts({
+      employeeId: "g-exempt",
+      defaultCategory: "bcea_exempt",
+      shifts: [
+        {
+          id: "s2",
+          employeeId: "g-exempt",
+          startTime: sastDate("2026-04-19T08:00:00"), // Sunday
+          endTime: sastDate("2026-04-19T20:00:00"), // 12h
+          employeeCategory: "bcea_exempt",
+          regulatoryProfile: "BCEA_EXEMPT",
+        },
+      ],
+      holidays: new Map(),
+      settings: DEFAULT_LABOUR_COMPLIANCE_SETTINGS,
+    });
+    expect(exempt.basicHours).toBe(12);
+    expect(exempt.sundayHours).toBe(0);
+    expect(exempt.overtimeHours).toBe(0);
+  });
 });

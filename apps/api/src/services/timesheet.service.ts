@@ -7,7 +7,9 @@ import {
   addDaysToDateKey,
   buildEffectiveHolidaySet,
   parseLabourComplianceSettings,
+  regulatoryProfileToBceaCategory,
   resolveEmployeeBceaCategory,
+  resolveRegulatoryProfile,
 } from "../lib/sa-labour-rules.config.js";
 import {
   classifyEmployeePeriodShifts,
@@ -23,6 +25,7 @@ export interface TimesheetSegment {
   sundayHours: number;
   sundayDoubleHours?: number;
   publicHolidayHours: number;
+  shortTimeHours?: number;
   nightShiftHours: number;
   nightShiftCount?: number;
 }
@@ -41,6 +44,7 @@ export interface TimesheetAggregate {
   sundayHours: number;
   sundayDoubleHours?: number;
   publicHolidayHours: number;
+  shortTimeHours?: number;
   nightShiftHours: number;
   nightShiftCount?: number;
   /** Derived from leave hours (hours / 8) for display and legacy consumers. */
@@ -253,7 +257,7 @@ export async function aggregateTimesheets(
           workDate: { gte: borderStart, lte: periodEnd },
           actualGuardId: { not: null },
           attendanceStatus: {
-            in: ["present", "late", "left_early", "reliever", "shift_swapped", "leave", "sick_leave", "training"],
+            in: ["present", "late", "left_early", "reliever", "shift_swapped", "leave", "sick_leave", "training", "absent"],
           },
         },
         include: {
@@ -261,6 +265,9 @@ export async function aggregateTimesheets(
             select: {
               employeeType: true,
               bceaSectorOverride: true,
+              regulatoryProfile: true,
+              annualEarnings: true,
+              workWeekDays: true,
               psiraRegistrationExpiry: true,
               firearmCompetency: true,
               firearmCompetencyExpiry: true,
@@ -274,6 +281,54 @@ export async function aggregateTimesheets(
     const dk = row.workDate.toISOString().slice(0, 10);
     return approvedCoverage.has(`${row.siteId}:${dk}`);
   });
+  const approvedSourceAttendanceIds = [
+    ...new Set(
+      approvedSiteRows
+        .map((row) => row.sourceAttendanceId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+  ];
+  const linkedAttendanceClient = (
+    prisma as unknown as {
+      attendance?: {
+        findMany?: (args: {
+          where: { id: { in: string[] } };
+          select: {
+            id: true;
+            clockIn: true;
+            clockOut: true;
+            payableStart: true;
+            payableEnd: true;
+            status: true;
+          };
+        }) => Promise<
+          Array<{
+            id: string;
+            clockIn: Date | null;
+            clockOut: Date | null;
+            payableStart: Date | null;
+            payableEnd: Date | null;
+            status: string;
+          }>
+        >;
+      };
+    }
+  ).attendance;
+  const linkedAttendances =
+    approvedSourceAttendanceIds.length > 0 && typeof linkedAttendanceClient?.findMany === "function"
+      ? await linkedAttendanceClient.findMany({
+          where: { id: { in: approvedSourceAttendanceIds } },
+          select: {
+            id: true,
+            clockIn: true,
+            clockOut: true,
+            payableStart: true,
+            payableEnd: true,
+            status: true,
+          },
+        })
+      : [];
+  const linkedAttendanceMap = new Map(linkedAttendances.map((att) => [att.id, att]));
   const inPeriodApprovedSiteRows = approvedSiteRows.filter((row) => {
     const dk = row.workDate.toISOString().slice(0, 10);
     return dk >= periodStartKey && dk <= periodEndKey;
@@ -306,6 +361,7 @@ export async function aggregateTimesheets(
         some: {
           clockIn: { not: null },
           clockOut: { not: null },
+          status: { not: "EXCEPTION" },
           validationStatus: { not: "REJECTED_GEOFENCE" },
         },
       },
@@ -316,6 +372,7 @@ export async function aggregateTimesheets(
         where: {
           clockIn: { not: null },
           clockOut: { not: null },
+          status: { not: "EXCEPTION" },
           validationStatus: { not: "REJECTED_GEOFENCE" },
         },
       },
@@ -419,6 +476,7 @@ export async function aggregateTimesheets(
       sundayHours: number;
       sundayDoubleHours: number;
       publicHolidayHours: number;
+      shortTimeHours: number;
       nightShiftHours: number;
       nightShiftCount: number;
     }
@@ -429,6 +487,7 @@ export async function aggregateTimesheets(
       bucket.sundayHours === 0 &&
       bucket.sundayDoubleHours === 0 &&
       bucket.publicHolidayHours === 0 &&
+      bucket.shortTimeHours === 0 &&
       bucket.nightShiftHours === 0
     ) {
       return;
@@ -446,6 +505,7 @@ export async function aggregateTimesheets(
       existing.sundayHours += bucket.sundayHours;
       existing.sundayDoubleHours = (existing.sundayDoubleHours ?? 0) + bucket.sundayDoubleHours;
       existing.publicHolidayHours += bucket.publicHolidayHours;
+      existing.shortTimeHours = (existing.shortTimeHours ?? 0) + bucket.shortTimeHours;
       existing.nightShiftHours += bucket.nightShiftHours;
       existing.nightShiftCount = (existing.nightShiftCount ?? 0) + bucket.nightShiftCount;
     } else {
@@ -457,6 +517,7 @@ export async function aggregateTimesheets(
         sundayHours: bucket.sundayHours,
         sundayDoubleHours: bucket.sundayDoubleHours,
         publicHolidayHours: bucket.publicHolidayHours,
+        shortTimeHours: bucket.shortTimeHours,
         nightShiftHours: bucket.nightShiftHours,
         nightShiftCount: bucket.nightShiftCount,
       });
@@ -524,6 +585,7 @@ export async function aggregateTimesheets(
       sundayHours: number;
       sundayDoubleHours: number;
       publicHolidayHours: number;
+      shortTimeHours: number;
       nightShiftHours: number;
       nightShiftCount: number;
       workedShiftsCount: number;
@@ -545,6 +607,7 @@ export async function aggregateTimesheets(
         sundayHours: 0,
         sundayDoubleHours: 0,
         publicHolidayHours: 0,
+        shortTimeHours: 0,
         nightShiftHours: 0,
         nightShiftCount: 0,
         workedShiftsCount: 0,
@@ -597,17 +660,17 @@ export async function aggregateTimesheets(
       );
     }
 
-    const hoursWorked = row.hoursWorked != null ? Number(row.hoursWorked) : row.attendanceStatus === "training" ? 8 : 0;
-    const explicitOt = row.overtimeHours != null ? Number(row.overtimeHours) : 0;
-    const totalShiftHours = hoursWorked + explicitOt;
-    const siteMeal = siteMealMap.get(row.siteId);
-    const startTime =
-      row.clockIn ?? anchorWorkDateToShiftStart(row.workDate, row.actualShiftType ?? row.plannedShiftType);
-    const endTime = new Date(startTime.getTime() + Math.max(0, totalShiftHours) * 3_600_000);
-    const scheduledEndTime =
-      explicitOt > 0 ? new Date(startTime.getTime() + Math.max(0, hoursWorked) * 3_600_000) : undefined;
+    const rowWorkDate = new Date(row.workDate);
+    rowWorkDate.setUTCHours(0, 0, 0, 0);
+
     const guardObj = (row as {
-      actualGuard?: { employeeType?: string | null; bceaSectorOverride?: string | null } | null;
+      actualGuard?: {
+        employeeType?: string | null;
+        bceaSectorOverride?: string | null;
+        regulatoryProfile?: string | null;
+        annualEarnings?: unknown;
+        workWeekDays?: number | null;
+      } | null;
     }).actualGuard;
     if (guardObj?.employeeType && !employeeHoursPerUnit.has(empId)) {
       employeeHoursPerUnit.set(
@@ -615,17 +678,78 @@ export async function aggregateTimesheets(
         employeeTypeConfig(toLeaveConfigEmployeeType(guardObj.employeeType)).hoursPerUnit,
       );
     }
-    const rowCat = resolveEmployeeBceaCategory(
-      guardObj?.employeeType,
-      guardObj?.bceaSectorOverride,
-      companyRow?.settings,
-    );
+    const rowProfile = resolveRegulatoryProfile(guardObj ?? {}, companyRow?.settings);
+    const rowCat = guardObj?.bceaSectorOverride === "NBCPSS_AVERAGING"
+      ? resolveEmployeeBceaCategory(
+          guardObj?.employeeType,
+          guardObj?.bceaSectorOverride,
+          companyRow?.settings,
+        )
+      : regulatoryProfileToBceaCategory(rowProfile, companyRow?.settings);
     if (!employeeDefaultCategoryMap.has(empId)) {
       employeeDefaultCategoryMap.set(empId, rowCat);
     }
 
-    const rowWorkDate = new Date(row.workDate);
-    rowWorkDate.setUTCHours(0, 0, 0, 0);
+    if (row.attendanceStatus === "absent") {
+      const dayKey = `${empId}:${dk}`;
+      if (!knownLeaveDayKeys.has(dayKey) && !isCarryover) {
+        ensureTotalsEntry(empId);
+        const startAnchor = anchorWorkDateToShiftStart(row.workDate, row.actualShiftType ?? row.plannedShiftType);
+        const absenceHours =
+          row.shortTimeHours != null && Number(row.shortTimeHours) > 0
+            ? Number(row.shortTimeHours)
+            : 12;
+        enqueueWorked(empId, {
+          siteId: row.siteId,
+          workDate: rowWorkDate,
+          classificationInput: {
+            id: `absent:${row.id}`,
+            employeeId: empId,
+            siteId: row.siteId,
+            startTime: startAnchor,
+            endTime: new Date(startAnchor.getTime() + absenceHours * 3_600_000),
+            scheduledStartTime: startAnchor,
+            scheduledEndTime: new Date(startAnchor.getTime() + absenceHours * 3_600_000),
+            employeeCategory: rowCat,
+            regulatoryProfile: rowProfile,
+            workWeekDays: guardObj?.workWeekDays,
+            isUnexcusedAbsence: true,
+            isCarryoverContextOnly: false,
+          },
+        });
+      }
+      continue;
+    }
+
+    const linkedAtt = row.sourceAttendanceId ? linkedAttendanceMap.get(row.sourceAttendanceId) : undefined;
+    const hoursWorked = row.hoursWorked != null ? Number(row.hoursWorked) : row.attendanceStatus === "training" ? 8 : 0;
+    const explicitOt = row.overtimeHours != null ? Number(row.overtimeHours) : 0;
+    const rowShortTime = row.shortTimeHours != null ? Number(row.shortTimeHours) : 0;
+    const totalShiftHours = hoursWorked + explicitOt;
+    if (linkedAtt?.status === "EXCEPTION" && totalShiftHours <= 0 && rowShortTime <= 0) {
+      continue;
+    }
+    const siteMeal = siteMealMap.get(row.siteId);
+    const useLinkedPayableStart =
+      Boolean(linkedAtt?.payableStart) &&
+      (row.clockIn == null ||
+        (linkedAtt?.clockIn != null && row.clockIn.getTime() === linkedAtt.clockIn.getTime()));
+    const startTime = useLinkedPayableStart
+      ? linkedAtt!.payableStart!
+      : row.clockIn ?? anchorWorkDateToShiftStart(row.workDate, row.actualShiftType ?? row.plannedShiftType);
+    const useLinkedPayableEnd =
+      useLinkedPayableStart &&
+      linkedAtt?.payableEnd != null &&
+      Math.abs((linkedAtt.payableEnd.getTime() - startTime.getTime()) / 3_600_000 - totalShiftHours) < 0.02;
+    const endTime = useLinkedPayableEnd
+      ? linkedAtt!.payableEnd!
+      : new Date(startTime.getTime() + Math.max(0, totalShiftHours) * 3_600_000);
+    const scheduledEndTime =
+      explicitOt > 0
+        ? new Date(startTime.getTime() + Math.max(0, hoursWorked) * 3_600_000)
+        : rowShortTime > 0
+          ? new Date(startTime.getTime() + Math.max(0, totalShiftHours + rowShortTime) * 3_600_000)
+          : undefined;
 
     if (!isCarryover) {
       ensureTotalsEntry(empId);
@@ -640,12 +764,14 @@ export async function aggregateTimesheets(
         siteId: row.siteId,
         startTime,
         endTime,
-        scheduledStartTime: explicitOt > 0 ? startTime : undefined,
+        scheduledStartTime: scheduledEndTime ? startTime : undefined,
         scheduledEndTime,
         isScheduledOnRoster: !(row.attendanceStatus === "reliever" && !row.plannedGuardId && !row.sourceShiftId),
         mealIntervalPaid: siteMeal?.mealIntervalPaid ?? true,
         mealIntervalMinutes: siteMeal?.mealIntervalMinutes ?? 60,
         employeeCategory: rowCat,
+        regulatoryProfile: rowProfile,
+        workWeekDays: guardObj?.workWeekDays,
         isCarryoverContextOnly: isCarryover,
       },
     });
@@ -674,7 +800,13 @@ export async function aggregateTimesheets(
     );
     const siteMeal = siteMealMap.get(shift.siteId);
     const empObj = (shift as {
-      employee?: { employeeType?: string | null; bceaSectorOverride?: string | null } | null;
+      employee?: {
+        employeeType?: string | null;
+        bceaSectorOverride?: string | null;
+        regulatoryProfile?: string | null;
+        annualEarnings?: unknown;
+        workWeekDays?: number | null;
+      } | null;
     }).employee;
     if (empObj?.employeeType && !employeeHoursPerUnit.has(empId)) {
       employeeHoursPerUnit.set(
@@ -682,27 +814,47 @@ export async function aggregateTimesheets(
         employeeTypeConfig(toLeaveConfigEmployeeType(empObj.employeeType)).hoursPerUnit,
       );
     }
-    const shiftCat = resolveEmployeeBceaCategory(
-      empObj?.employeeType,
-      empObj?.bceaSectorOverride,
-      companyRow?.settings,
-    );
+    const shiftProfile = resolveRegulatoryProfile(empObj ?? {}, companyRow?.settings);
+    const shiftCat = empObj?.bceaSectorOverride === "NBCPSS_AVERAGING"
+      ? resolveEmployeeBceaCategory(
+          empObj?.employeeType,
+          empObj?.bceaSectorOverride,
+          companyRow?.settings,
+        )
+      : regulatoryProfileToBceaCategory(shiftProfile, companyRow?.settings);
     if (!employeeDefaultCategoryMap.has(empId)) {
       employeeDefaultCategoryMap.set(empId, shiftCat);
     }
 
     for (const att of shift.attendances) {
-      if (att.validationStatus === "REJECTED_GEOFENCE" || att.status === "absent") continue;
+      if (
+        att.validationStatus === "REJECTED_GEOFENCE" ||
+        att.status === "absent" ||
+        att.status === "EXCEPTION"
+      ) {
+        continue;
+      }
       const hoursWorked = att.hoursWorked != null ? Number(att.hoursWorked) : 0;
       const explicitOt = att.overtimeHours != null ? Number(att.overtimeHours) : 0;
       const totalShiftHours = hoursWorked + explicitOt;
       const useActualTimestamps =
-        Boolean(att.clockIn && att.clockOut) &&
-        att.clockOut!.getTime() > att.clockIn!.getTime() &&
+        Boolean((att.payableStart ?? att.clockIn) && (att.payableEnd ?? att.clockOut)) &&
+        (att.payableEnd ?? att.clockOut)!.getTime() > (att.payableStart ?? att.clockIn)!.getTime() &&
         totalShiftHours > 0;
-      const startTime = useActualTimestamps ? att.clockIn! : shift.startTime;
+      const startTime = useActualTimestamps ? (att.payableStart ?? att.clockIn)! : shift.startTime;
+      const clampLegacyUnapprovedOt =
+        useActualTimestamps &&
+        att.payableEnd == null &&
+        labourSettings.requireOvertimeApproval &&
+        !att.overtimeApproved &&
+        explicitOt === 0 &&
+        att.clockOut != null &&
+        att.clockOut.getTime() > shift.endTime.getTime() &&
+        shift.endTime.getTime() > startTime.getTime();
       const endTime = useActualTimestamps
-        ? att.clockOut!
+        ? clampLegacyUnapprovedOt
+          ? shift.endTime
+          : (att.payableEnd ?? att.clockOut)!
         : new Date(shift.startTime.getTime() + Math.max(0, totalShiftHours) * 3_600_000);
       const scheduledStartTime = useActualTimestamps
         ? shift.startTime
@@ -730,6 +882,8 @@ export async function aggregateTimesheets(
           mealIntervalPaid: siteMeal?.mealIntervalPaid ?? true,
           mealIntervalMinutes: siteMeal?.mealIntervalMinutes ?? 60,
           employeeCategory: shiftCat,
+          regulatoryProfile: shiftProfile,
+          workWeekDays: empObj?.workWeekDays,
           isCarryoverContextOnly: isCarryover,
         },
       });
@@ -768,6 +922,7 @@ export async function aggregateTimesheets(
       t.sundayHours += effectiveSunday;
       t.sundayDoubleHours += effectiveSundayDouble;
       t.publicHolidayHours += res.publicHolidayHours;
+      t.shortTimeHours += res.shortTimeHours;
       t.nightShiftHours += res.nightShiftHours;
       t.nightShiftCount += res.nightShiftCount;
 
@@ -777,6 +932,7 @@ export async function aggregateTimesheets(
         sundayHours: effectiveSunday,
         sundayDoubleHours: effectiveSundayDouble,
         publicHolidayHours: res.publicHolidayHours,
+        shortTimeHours: res.shortTimeHours,
         nightShiftHours: res.nightShiftHours,
         nightShiftCount: res.nightShiftCount,
       });
@@ -794,6 +950,7 @@ export async function aggregateTimesheets(
       sundayHours: Math.round(s.sundayHours * 100) / 100,
       sundayDoubleHours: Math.round((s.sundayDoubleHours ?? 0) * 100) / 100,
       publicHolidayHours: Math.round(s.publicHolidayHours * 100) / 100,
+      shortTimeHours: Math.round((s.shortTimeHours ?? 0) * 100) / 100,
       nightShiftHours: Math.round(s.nightShiftHours * 100) / 100,
       nightShiftCount: s.nightShiftCount ?? 0,
     }));
@@ -813,6 +970,7 @@ export async function aggregateTimesheets(
       sundayHours: Math.round(t.sundayHours * 100) / 100,
       sundayDoubleHours: Math.round(t.sundayDoubleHours * 100) / 100,
       publicHolidayHours: Math.round(t.publicHolidayHours * 100) / 100,
+      shortTimeHours: Math.round(t.shortTimeHours * 100) / 100,
       nightShiftHours: Math.round(t.nightShiftHours * 100) / 100,
       nightShiftCount: t.nightShiftCount,
       leaveHours,

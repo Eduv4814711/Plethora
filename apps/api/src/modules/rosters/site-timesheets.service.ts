@@ -13,7 +13,9 @@ import {
 import {
   buildEffectiveHolidaySet,
   parseLabourComplianceSettings,
+  regulatoryProfileToBceaCategory,
   resolveEmployeeBceaCategory,
+  resolveRegulatoryProfile,
   resolveSiteObBookMode,
   resolveSitePsiraMode,
   type ObBookMode,
@@ -342,7 +344,8 @@ async function seedRows(tx: Tx, companyId: string, timesheetId: string, siteId: 
     const shift = shiftByGuardDateType.get(shiftMatchKey(p.guardId, p.rosterDate, plannedType));
     const attendance = shift?.attendances[0];
     const isAbsent = attendance?.status === "absent";
-    const hasShift = Boolean(shift && !isAbsent);
+    const isException = attendance?.status === "EXCEPTION";
+    const hasShift = Boolean(shift && !isAbsent && !isException);
     rows.push({
       companyId,
       siteTimesheetId: timesheetId,
@@ -355,12 +358,16 @@ async function seedRows(tx: Tx, companyId: string, timesheetId: string, siteId: 
       actualShiftCode: hasShift ? p.shiftCode : null,
       actualShiftType: hasShift ? p.shiftType : null,
       clockIn: isAbsent ? null : attendance?.clockIn ?? null,
-      clockOut: isAbsent ? null : attendance?.clockOut ?? null,
-      hoursWorked: isAbsent ? 0 : attendance?.hoursWorked ?? null,
-      overtimeHours: isAbsent ? 0 : attendance?.overtimeHours ?? null,
+      clockOut: isAbsent || isException ? null : attendance?.clockOut ?? null,
+      hoursWorked: isAbsent || isException ? 0 : attendance?.hoursWorked ?? null,
+      overtimeHours: isAbsent || isException ? 0 : attendance?.overtimeHours ?? null,
+      shortTimeHours: isAbsent ? 0 : attendance?.shortTimeHours ?? 0,
+      overtimeApproved: isAbsent || isException ? false : Boolean(attendance?.overtimeApproved),
       attendanceStatus: isAbsent
         ? "absent"
-        : inferredAttendanceStatus({
+        : isException
+          ? "pending"
+          : inferredAttendanceStatus({
             plannedShiftCode: p.shiftCode,
             actualShiftCode: hasShift && (attendance?.clockIn || attendance?.clockOut || p.shiftCode !== "R") ? p.shiftCode : null,
             clockIn: attendance?.clockIn,
@@ -438,7 +445,8 @@ async function resyncRows(tx: Tx, companyId: string, timesheetId: string, siteId
     const shift = shiftByGuardDateType.get(key);
     const attendance = shift?.attendances[0];
     const isAbsent = attendance?.status === "absent";
-    const hasShift = Boolean(shift && !isAbsent);
+    const isException = attendance?.status === "EXCEPTION";
+    const hasShift = Boolean(shift && !isAbsent && !isException);
     toCreate.push({
       companyId,
       siteTimesheetId: timesheetId,
@@ -451,12 +459,16 @@ async function resyncRows(tx: Tx, companyId: string, timesheetId: string, siteId
       actualShiftCode: hasShift ? p.shiftCode : null,
       actualShiftType: hasShift ? p.shiftType : null,
       clockIn: isAbsent ? null : attendance?.clockIn ?? null,
-      clockOut: isAbsent ? null : attendance?.clockOut ?? null,
-      hoursWorked: isAbsent ? 0 : attendance?.hoursWorked ?? null,
-      overtimeHours: isAbsent ? 0 : attendance?.overtimeHours ?? null,
+      clockOut: isAbsent || isException ? null : attendance?.clockOut ?? null,
+      hoursWorked: isAbsent || isException ? 0 : attendance?.hoursWorked ?? null,
+      overtimeHours: isAbsent || isException ? 0 : attendance?.overtimeHours ?? null,
+      shortTimeHours: isAbsent ? 0 : attendance?.shortTimeHours ?? 0,
+      overtimeApproved: isAbsent || isException ? false : Boolean(attendance?.overtimeApproved),
       attendanceStatus: isAbsent
         ? "absent"
-        : inferredAttendanceStatus({
+        : isException
+          ? "pending"
+          : inferredAttendanceStatus({
             plannedShiftCode: p.shiftCode,
             actualShiftCode: hasShift && (attendance?.clockIn || attendance?.clockOut || p.shiftCode !== "R") ? p.shiftCode : null,
             clockIn: attendance?.clockIn,
@@ -518,6 +530,24 @@ async function resyncRows(tx: Tx, companyId: string, timesheetId: string, siteId
     if (!shift) continue;
     const attendance = shift.attendances[0];
     if (attendance?.status === "absent") continue;
+    if (attendance?.status === "EXCEPTION") {
+      await tx.siteTimesheetRow.update({
+        where: { id: row.id },
+        data: {
+          actualGuardId: row.plannedGuardId,
+          clockIn: attendance.clockIn ?? null,
+          clockOut: null,
+          hoursWorked: 0,
+          overtimeHours: 0,
+          shortTimeHours: attendance.shortTimeHours ?? 0,
+          overtimeApproved: false,
+          attendanceStatus: "pending",
+          sourceShiftId: shift.id,
+          sourceAttendanceId: attendance.id,
+        },
+      });
+      continue;
+    }
     const worked =
       attendance?.clockIn || attendance?.clockOut || shift.status === "completed" || shift.status === "verified";
     if (!worked) continue;
@@ -531,6 +561,8 @@ async function resyncRows(tx: Tx, companyId: string, timesheetId: string, siteId
         clockOut: attendance?.clockOut ?? null,
         hoursWorked: attendance?.hoursWorked ?? null,
         overtimeHours: attendance?.overtimeHours ?? null,
+        shortTimeHours: attendance?.shortTimeHours ?? 0,
+        overtimeApproved: Boolean(attendance?.overtimeApproved),
         attendanceStatus: inferredAttendanceStatus({
           plannedShiftCode: row.plannedShiftCode,
           actualShiftCode: row.plannedShiftCode,
@@ -655,6 +687,8 @@ function serializeRow(
     clockOut: row.clockOut?.toISOString() ?? null,
     hoursWorked: row.hoursWorked != null ? Number(row.hoursWorked) : null,
     overtimeHours: row.overtimeHours != null ? Number(row.overtimeHours) : null,
+    shortTimeHours: row.shortTimeHours != null ? Number(row.shortTimeHours) : null,
+    overtimeApproved: Boolean(row.overtimeApproved),
     attendanceStatus: row.attendanceStatus,
     approvalStatus: row.approvalStatus,
     dutyOnObNumber: row.dutyOnObNumber ?? row.occurrenceBookNumber,
@@ -897,12 +931,61 @@ export async function getSiteTimesheet(companyId: string, siteId: string, startD
     holidays.map((h) => ({ date: h.date, name: h.name, isRecurring: h.isRecurring })),
     true,
   );
+  const sourceAttendanceIds = [
+    ...new Set(
+      timesheet.rows
+        .map((r) => r.sourceAttendanceId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+  ];
+  const linkedAttendanceClient = (
+    prisma as unknown as {
+      attendance?: {
+        findMany?: (args: {
+          where: { id: { in: string[] } };
+          select: {
+            id: true;
+            clockIn: true;
+            clockOut: true;
+            payableStart: true;
+            payableEnd: true;
+            status: true;
+          };
+        }) => Promise<
+          Array<{
+            id: string;
+            clockIn: Date | null;
+            clockOut: Date | null;
+            payableStart: Date | null;
+            payableEnd: Date | null;
+            status: string;
+          }>
+        >;
+      };
+    }
+  ).attendance;
+  const linkedAttendances =
+    sourceAttendanceIds.length > 0 && typeof linkedAttendanceClient?.findMany === "function"
+      ? await linkedAttendanceClient.findMany({
+          where: { id: { in: sourceAttendanceIds } },
+          select: {
+            id: true,
+            clockIn: true,
+            clockOut: true,
+            payableStart: true,
+            payableEnd: true,
+            status: true,
+          },
+        })
+      : [];
+  const linkedAttendanceMap = new Map(linkedAttendances.map((a) => [a.id, a]));
+
   const rowsByGuard = new Map<string, Array<(typeof timesheet.rows)[number]>>();
   for (const r of timesheet.rows) {
-    if (["off", "absent", "leave", "sick_leave"].includes(r.attendanceStatus)) continue;
+    if (["off", "leave", "sick_leave"].includes(r.attendanceStatus)) continue;
     const guardId = r.actualGuardId ?? r.plannedGuardId;
     if (!guardId) continue;
-    // Skip uncaptured rows unless they already have hours or explicit working status
+    // Skip uncaptured rows unless they already have hours or explicit working/absent status
     if (r.attendanceStatus === "pending" && r.hoursWorked == null && !r.clockIn) continue;
     if (!rowsByGuard.has(guardId)) rowsByGuard.set(guardId, []);
     rowsByGuard.get(guardId)!.push(r);
@@ -912,11 +995,13 @@ export async function getSiteTimesheet(companyId: string, siteId: string, startD
     employeeId: string;
     guardName: string;
     employeeNumber: string;
+    regulatoryProfile: string;
     basicHours: number;
     overtimeHours: number;
     sundayHours: number;
     sundayDoubleHours: number;
     publicHolidayHours: number;
+    shortTimeHours: number;
     nightShiftHours: number;
     nightShiftCount: number;
     nightAllowanceTotalRand: number;
@@ -927,32 +1012,77 @@ export async function getSiteTimesheet(companyId: string, siteId: string, startD
   for (const [employeeId, guardRows] of rowsByGuard) {
     const sampleGuard = guardRows.find((r) => r.actualGuard?.id === employeeId)?.actualGuard
       ?? guardRows.find((r) => r.plannedGuard?.id === employeeId)?.plannedGuard;
+    const guardProfile = resolveRegulatoryProfile(sampleGuard ?? {}, companySettings);
+    const guardCat = sampleGuard?.bceaSectorOverride === "NBCPSS_AVERAGING"
+      ? resolveEmployeeBceaCategory(
+          sampleGuard?.employeeType,
+          sampleGuard?.bceaSectorOverride,
+          companySettings,
+        )
+      : regulatoryProfileToBceaCategory(guardProfile, companySettings);
     const shiftInputs: ShiftClassificationInput[] = [];
     for (const r of guardRows) {
-      const hours = r.hoursWorked != null ? Number(r.hoursWorked) : r.attendanceStatus === "training" ? 8 : 0;
-      const ot = r.overtimeHours != null ? Number(r.overtimeHours) : 0;
-      const total = hours + ot;
-      if (total <= 0) continue;
       const datePart = dateKey(r.workDate);
       const shiftType = r.actualShiftType ?? r.plannedShiftType ?? "day";
-      const startTime = r.clockIn ?? new Date(`${datePart}T${shiftType === "night" ? "18:00:00" : "06:00:00"}+02:00`);
-      const endTime = new Date(startTime.getTime() + total * 3_600_000);
+      if (r.attendanceStatus === "absent") {
+        const startTime = new Date(`${datePart}T${shiftType === "night" ? "18:00:00" : "06:00:00"}+02:00`);
+        const absenceHours = r.shortTimeHours != null && Number(r.shortTimeHours) > 0 ? Number(r.shortTimeHours) : 12;
+        shiftInputs.push({
+          id: r.id,
+          employeeId,
+          siteId,
+          startTime,
+          endTime: new Date(startTime.getTime() + absenceHours * 3_600_000),
+          scheduledStartTime: startTime,
+          scheduledEndTime: new Date(startTime.getTime() + absenceHours * 3_600_000),
+          employeeCategory: guardCat,
+          regulatoryProfile: guardProfile,
+          workWeekDays: sampleGuard?.workWeekDays,
+          isUnexcusedAbsence: true,
+        });
+        continue;
+      }
+      const linkedAtt = r.sourceAttendanceId ? linkedAttendanceMap.get(r.sourceAttendanceId) : undefined;
+      const hours = r.hoursWorked != null ? Number(r.hoursWorked) : r.attendanceStatus === "training" ? 8 : 0;
+      const ot = r.overtimeHours != null ? Number(r.overtimeHours) : 0;
+      const st = r.shortTimeHours != null ? Number(r.shortTimeHours) : 0;
+      const total = hours + ot;
+      if (linkedAtt?.status === "EXCEPTION" && total <= 0 && st <= 0) continue;
+      if (total <= 0 && st <= 0) continue;
+      const useLinkedPayableStart =
+        Boolean(linkedAtt?.payableStart) &&
+        (r.clockIn == null ||
+          (linkedAtt?.clockIn != null && r.clockIn.getTime() === linkedAtt.clockIn.getTime()));
+      const startTime = useLinkedPayableStart
+        ? linkedAtt!.payableStart!
+        : r.clockIn ?? new Date(`${datePart}T${shiftType === "night" ? "18:00:00" : "06:00:00"}+02:00`);
+      const useLinkedPayableEnd =
+        useLinkedPayableStart &&
+        linkedAtt?.payableEnd != null &&
+        Math.abs((linkedAtt.payableEnd.getTime() - startTime.getTime()) / 3_600_000 - total) < 0.02;
+      const endTime = useLinkedPayableEnd
+        ? linkedAtt!.payableEnd!
+        : new Date(startTime.getTime() + total * 3_600_000);
+      const scheduledEndTime =
+        ot > 0
+          ? new Date(startTime.getTime() + hours * 3_600_000)
+          : st > 0
+            ? new Date(startTime.getTime() + (total + st) * 3_600_000)
+            : undefined;
       shiftInputs.push({
         id: r.id,
         employeeId,
         siteId,
         startTime,
         endTime,
-        scheduledStartTime: ot > 0 ? startTime : undefined,
-        scheduledEndTime: ot > 0 ? new Date(startTime.getTime() + hours * 3_600_000) : undefined,
+        scheduledStartTime: scheduledEndTime ? startTime : undefined,
+        scheduledEndTime,
         isScheduledOnRoster: !(r.attendanceStatus === "reliever" && !r.plannedGuardId && !r.sourceShiftId),
         mealIntervalPaid: site.mealIntervalPaid,
         mealIntervalMinutes: site.mealIntervalMinutes,
-        employeeCategory: resolveEmployeeBceaCategory(
-          sampleGuard?.employeeType,
-          sampleGuard?.bceaSectorOverride,
-          companySettings,
-        ),
+        employeeCategory: guardCat,
+        regulatoryProfile: guardProfile,
+        workWeekDays: sampleGuard?.workWeekDays,
       });
     }
     if (shiftInputs.length === 0) continue;
@@ -961,6 +1091,7 @@ export async function getSiteTimesheet(companyId: string, siteId: string, startD
       shifts: shiftInputs,
       holidays: effectiveHolidays,
       settings: labourSettings,
+      defaultCategory: guardCat,
       employeeCredentials: sampleGuard
         ? {
             psiraRegistrationExpiry: sampleGuard.psiraRegistrationExpiry,
@@ -977,11 +1108,13 @@ export async function getSiteTimesheet(companyId: string, siteId: string, startD
       employeeId,
       guardName: sampleGuard ? `${sampleGuard.firstName} ${sampleGuard.lastName}`.trim() : "Guard",
       employeeNumber: sampleGuard?.employeeNumber ?? "",
+      regulatoryProfile: guardProfile,
       basicHours: summary.basicHours,
       overtimeHours: summary.overtimeHours,
       sundayHours: effectiveSunday,
       sundayDoubleHours: effectiveSundayDouble,
       publicHolidayHours: summary.publicHolidayHours,
+      shortTimeHours: summary.shortTimeHours,
       nightShiftHours: summary.nightShiftHours,
       nightShiftCount: summary.nightShiftCount,
       nightAllowanceTotalRand: summary.nightAllowanceTotalRand,
@@ -997,6 +1130,7 @@ export async function getSiteTimesheet(companyId: string, siteId: string, startD
   guardSummaries.sort((a, b) => a.guardName.localeCompare(b.guardName));
 
   const nightShiftAllowanceCount = guardSummaries.reduce((n, g) => n + g.nightShiftCount, 0);
+  const shortTimeTotalHours = Math.round(guardSummaries.reduce((n, g) => n + g.shortTimeHours, 0) * 100) / 100;
   const complianceFlagsCount = guardSummaries.reduce((n, g) => n + g.flags.length, 0);
 
   const totals = rows.reduce(
@@ -1037,6 +1171,7 @@ export async function getSiteTimesheet(companyId: string, siteId: string, startD
     rows,
     guardSummaries,
     nightShiftAllowanceCount,
+    shortTimeTotalHours,
     complianceFlagsCount,
     totals: {
       ...totals,

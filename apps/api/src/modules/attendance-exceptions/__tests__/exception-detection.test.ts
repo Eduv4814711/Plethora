@@ -3,6 +3,7 @@ import {
   attendanceResolutionAppliesToShift,
   attendanceSupersedesShiftExceptions,
   detectExceptionsForShift,
+  detectRestViolations,
 } from "../exception-detection.js";
 
 describe("detectExceptionsForShift", () => {
@@ -183,5 +184,28 @@ describe("attendanceResolutionAppliesToShift", () => {
         approvalStatus: "approved",
       })
     ).toBe(false);
+  });
+
+  it("detects REST_PERIOD_VIOLATION on <12h rest and back-to-back 24h double shifts", () => {
+    const violations = detectRestViolations([
+      {
+        shiftId: "sh-1",
+        employeeId: "e-1",
+        siteId: "site-1",
+        startTime: new Date("2026-11-30T04:00:00Z"),
+        endTime: new Date("2026-11-30T16:00:00Z"),
+      },
+      {
+        shiftId: "sh-2",
+        employeeId: "e-1",
+        siteId: "site-2",
+        startTime: new Date("2026-11-30T16:00:00Z"), // 0h rest = back-to-back double shift
+        endTime: new Date("2026-12-01T04:00:00Z"),
+      },
+    ]);
+    expect(violations).toHaveLength(1);
+    expect(violations[0].detected.exceptionType).toBe("REST_PERIOD_VIOLATION");
+    expect(violations[0].detected.severity).toBe("CRITICAL");
+    expect(violations[0].detected.description).toContain("Back-to-back double shift");
   });
 });

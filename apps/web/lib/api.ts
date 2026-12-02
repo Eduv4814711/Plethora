@@ -277,9 +277,13 @@ export interface CompanySettings {
     psiraEnforcementMode?: "BLOCK" | "WARN" | "OFF";
     averagingEnabled?: boolean;
     averagingWeeks?: number;
-    overnightBoundaryMode?: "shift_start_day" | "midnight_split";
+    overnightBoundaryMode?: "majority_day" | "shift_start_day" | "midnight_split";
     sundayDoubleRateSplit?: boolean;
     fortnightlyRestEnabled?: boolean;
+    earlyGraceMinutes?: number;
+    lateGraceMinutes?: number;
+    requireOvertimeApproval?: boolean;
+    bceaEarningsThresholdRand?: number;
   } | null;
 }
 

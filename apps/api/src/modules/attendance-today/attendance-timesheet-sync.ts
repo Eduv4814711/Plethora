@@ -20,6 +20,9 @@ interface SyncAttendance {
   clockOut: Date | null;
   hoursWorked: unknown;
   overtimeHours: unknown;
+  shortTimeHours?: unknown;
+  overtimeApproved?: boolean;
+  status?: string | null;
 }
 
 const LOCKED_TIMESHEET_STATUSES = new Set(["approved", "locked"]);
@@ -80,6 +83,8 @@ export async function syncAttendanceToTimesheetRow(
         ? "D"
         : row.actualShiftCode ?? row.plannedShiftCode ?? null;
 
+  const isException = attendance.status === "EXCEPTION" || (clockIn != null && clockOut == null);
+
   await prisma.siteTimesheetRow.update({
     where: { id: row.id },
     data: {
@@ -88,11 +93,25 @@ export async function syncAttendanceToTimesheetRow(
       actualShiftCode,
       clockIn,
       clockOut,
-      hoursWorked: attendance.hoursWorked !== undefined ? (attendance.hoursWorked as never) : row.hoursWorked,
-      overtimeHours: attendance.overtimeHours !== undefined ? (attendance.overtimeHours as never) : row.overtimeHours,
+      hoursWorked: isException
+        ? 0
+        : attendance.hoursWorked !== undefined
+          ? (attendance.hoursWorked as never)
+          : row.hoursWorked,
+      overtimeHours: isException
+        ? 0
+        : attendance.overtimeHours !== undefined
+          ? (attendance.overtimeHours as never)
+          : row.overtimeHours,
+      ...(attendance.shortTimeHours !== undefined
+        ? { shortTimeHours: attendance.shortTimeHours as never }
+        : {}),
+      ...(attendance.overtimeApproved !== undefined
+        ? { overtimeApproved: attendance.overtimeApproved }
+        : {}),
       sourceAttendanceId: attendance.id,
       sourceShiftId: shift.id,
-      ...(canRefineStatus
+      ...(canRefineStatus && !isException
         ? {
             attendanceStatus: deriveTimesheetAttendanceStatus({
               shiftStart: shift.startTime,

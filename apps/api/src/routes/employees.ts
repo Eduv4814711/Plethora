@@ -166,6 +166,15 @@ const createEmployeeSchema = z.object({
   firearmCompetencyExpiry: optionalDate,
   armedGuard: optionalBool,
   bceaSectorOverride: z.enum(["NBCPSS_SECURITY", "BCEA_GENERAL", "NBCPSS_AVERAGING"]).optional().nullable(),
+  regulatoryProfile: z.enum(["NBCPSS_GUARD", "BCEA_STANDARD", "BCEA_EXEMPT"]).optional().nullable(),
+  annualEarnings: z.preprocess(
+    (v) => (v === "" || v === null || v === undefined ? null : Number(v)),
+    z.number().min(0).max(100_000_000).nullable().optional()
+  ),
+  workWeekDays: z.preprocess(
+    (v) => (v === "" || v === null || v === undefined ? null : Number(v)),
+    z.number().int().min(1).max(7).nullable().optional()
+  ),
   preferredShiftType: z.enum(["day", "night", "any"]).optional().nullable(),
   securityServiceType: optionalString,
   nextOfKin1Name: optionalString,
@@ -387,6 +396,9 @@ export async function employeesRoutes(app: FastifyInstance) {
         firearmCompetencyExpiry: d.firearmCompetencyExpiry,
         armedGuard: d.armedGuard ?? false,
         bceaSectorOverride: d.bceaSectorOverride,
+        regulatoryProfile: d.regulatoryProfile ?? (d.employeeType === "general" ? "BCEA_STANDARD" : "NBCPSS_GUARD"),
+        annualEarnings: d.annualEarnings ?? null,
+        workWeekDays: d.workWeekDays ?? null,
         preferredShiftType: d.preferredShiftType,
         securityServiceType: d.securityServiceType,
         nextOfKin1Name: d.nextOfKin1Name,

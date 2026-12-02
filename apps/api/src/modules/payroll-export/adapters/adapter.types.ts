@@ -12,6 +12,8 @@ export interface PayCodeMapping {
   sundayDoubleHours?: string;
   publicHolidayHours: string;
   nightShiftHours: string;
+  nightShiftCount?: string;
+  shortTimeHours?: string;
   annualLeaveHours: string;
   sickLeaveHours: string;
   familyLeaveHours: string;
@@ -26,6 +28,8 @@ export const DEFAULT_PAY_CODE_MAPPING: PayCodeMapping = {
   sundayDoubleHours: "1025",
   publicHolidayHours: "1030",
   nightShiftHours: "1040",
+  nightShiftCount: "1045",
+  shortTimeHours: "1050",
   annualLeaveHours: "2000",
   sickLeaveHours: "2010",
   familyLeaveHours: "2020",
@@ -68,6 +72,7 @@ export interface NormalizedExportLine {
   sundayHours: number;
   sundayDoubleHours?: number;
   publicHolidayHours: number;
+  shortTimeHours?: number;
   nightShiftHours: number;
   nightShiftCount?: number;
   annualLeaveHours: number;
@@ -103,6 +108,8 @@ export function resolvePayCodeMapping(raw: unknown): PayCodeMapping {
     sundayDoubleHours: pick("sundayDoubleHours", DEFAULT_PAY_CODE_MAPPING.sundayDoubleHours ?? "1025"),
     publicHolidayHours: pick("publicHolidayHours", DEFAULT_PAY_CODE_MAPPING.publicHolidayHours),
     nightShiftHours: pick("nightShiftHours", DEFAULT_PAY_CODE_MAPPING.nightShiftHours),
+    nightShiftCount: pick("nightShiftCount", DEFAULT_PAY_CODE_MAPPING.nightShiftCount ?? "1045"),
+    shortTimeHours: pick("shortTimeHours", DEFAULT_PAY_CODE_MAPPING.shortTimeHours ?? "1050"),
     annualLeaveHours: pick("annualLeaveHours", DEFAULT_PAY_CODE_MAPPING.annualLeaveHours),
     sickLeaveHours: pick("sickLeaveHours", DEFAULT_PAY_CODE_MAPPING.sickLeaveHours),
     familyLeaveHours: pick("familyLeaveHours", DEFAULT_PAY_CODE_MAPPING.familyLeaveHours),

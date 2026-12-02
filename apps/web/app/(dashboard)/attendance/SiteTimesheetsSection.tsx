@@ -710,7 +710,7 @@ export function SiteTimesheetsSection({
           {viewMode === "by_guard" ? (
             <div className="space-y-3">
               <div className="rounded-lg border border-security-navy-100 bg-security-navy-50/70 px-4 py-3 text-xs text-security-navy-700">
-                South African NBCPSS payroll preview per guard across all captured shifts on this site. OB mode: <strong>{sheet.obBookMode ?? "REQUIRED"}</strong>.
+                South African NBCPSS / BCEA payroll preview per guard across all captured shifts on this site. OB mode: <strong>{sheet.obBookMode ?? "REQUIRED"}</strong>. Fixed-salary officers use: <em>Fixed Basic − (Short Time × Hourly Equiv.) + (Approved OT × 1.5 × Hourly Equiv.)</em>.
               </div>
               <div
                 role="region"
@@ -722,11 +722,13 @@ export function SiteTimesheetsSection({
                   <thead className="bg-security-navy-50 text-security-navy-600 border-b border-security-navy-100">
                     <tr>
                       <th scope="col" className="px-3 py-2.5 font-semibold">Guard</th>
+                      <th scope="col" className="px-3 py-2.5 font-semibold">Profile</th>
                       <th scope="col" className="px-3 py-2.5 text-right font-semibold">Total (h)</th>
-                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">Basic &lt;=48h</th>
-                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">Overtime 1.5x</th>
-                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">Sunday 1.5x</th>
-                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">Sunday 2x</th>
+                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">Basic</th>
+                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">OT 1.5x</th>
+                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">Short Time</th>
+                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">Sun 1.5x</th>
+                      <th scope="col" className="px-3 py-2.5 text-right font-semibold">Sun 2x</th>
                       <th scope="col" className="px-3 py-2.5 text-right font-semibold">Pub Hol 2x</th>
                       <th scope="col" className="px-3 py-2.5 text-right font-semibold">Night Allow.</th>
                       <th scope="col" className="px-3 py-2.5 font-semibold">SA Compliance</th>
@@ -735,7 +737,7 @@ export function SiteTimesheetsSection({
                   <tbody className="divide-y divide-security-navy-100">
                     {(sheet.guardSummaries ?? []).length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="px-4 py-6 text-center text-security-navy-500">
+                        <td colSpan={11} className="px-4 py-6 text-center text-security-navy-500">
                           Confirm shifts in &ldquo;By Date&rdquo; to preview South African pay-period hour buckets per guard.
                         </td>
                       </tr>
@@ -746,10 +748,22 @@ export function SiteTimesheetsSection({
                             {gs.guardName}{" "}
                             <span className="text-security-navy-500 font-normal">({gs.employeeNumber})</span>
                           </th>
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            <span className="inline-flex rounded bg-security-navy-100 px-1.5 py-0.5 text-[10px] font-semibold text-security-navy-800">
+                              {gs.regulatoryProfile === "BCEA_EXEMPT"
+                                ? "BCEA Exempt"
+                                : gs.regulatoryProfile === "BCEA_STANDARD"
+                                  ? "BCEA Standard"
+                                  : "NBCPSS Guard"}
+                            </span>
+                          </td>
                           <td className="px-3 py-2.5 text-right tabular-nums">{gs.totalWorkedHours}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums">{gs.basicHours}</td>
                           <td className={`px-3 py-2.5 text-right tabular-nums font-medium ${gs.overtimeHours > 0 ? "text-amber-700" : ""}`}>
                             {gs.overtimeHours}
+                          </td>
+                          <td className={`px-3 py-2.5 text-right tabular-nums font-medium ${(gs.shortTimeHours ?? 0) > 0 ? "text-red-700" : ""}`}>
+                            {gs.shortTimeHours ?? 0}
                           </td>
                           <td className="px-3 py-2.5 text-right tabular-nums">{gs.sundayHours}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums">{gs.sundayDoubleHours}</td>

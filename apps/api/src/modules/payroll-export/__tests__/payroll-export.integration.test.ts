@@ -463,4 +463,312 @@ describe.runIf(dbReady)("external payroll export module (integration)", () => {
     expect(allowed.body).toContain("9001015009087");
     expect(allowed.body).toContain("62000123456");
   });
+
+  it("preserves shortTimeHours, nightShiftCount, and sundayDoubleHours pay codes on profile create/patch", async () => {
+    const createRes = await app.inject({
+      method: "POST",
+      url: "/payroll-exports/profiles",
+      headers: { ...authHeader(ownerToken), "content-type": "application/json" },
+      payload: {
+        name: `Custom Codes ${runId}`,
+        provider: "SAGE_BUSINESS_CLOUD_ZA",
+        codeMappingJson: {
+          shortTimeHours: "1055",
+          nightShiftCount: "1048",
+          sundayDoubleHours: "1028",
+        },
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const created = createRes.json();
+    expect(created.codeMappingJson.shortTimeHours).toBe("1055");
+    expect(created.codeMappingJson.nightShiftCount).toBe("1048");
+    expect(created.codeMappingJson.sundayDoubleHours).toBe("1028");
+
+    const patchRes = await app.inject({
+      method: "PATCH",
+      url: `/payroll-exports/profiles/${created.id}`,
+      headers: { ...authHeader(ownerToken), "content-type": "application/json" },
+      payload: {
+        codeMappingJson: {
+          shortTimeHours: "1059",
+          nightShiftCount: "1048",
+          sundayDoubleHours: "1028",
+        },
+      },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect(patchRes.json().codeMappingJson.shortTimeHours).toBe("1059");
+
+    const delRes = await app.inject({
+      method: "DELETE",
+      url: `/payroll-exports/profiles/${created.id}`,
+      headers: authHeader(ownerToken),
+    });
+    expect(delRes.statusCode).toBe(204);
+  });
+
+  it("flows snapped attendance, short-time deductions, night shift allowances, and EXCEPTION readiness blockers into payroll export", async () => {
+    const site3 = await prisma.site.create({
+      data: {
+        companyId,
+        name: `Parktown Post ${runId}`,
+        costCenterCode: "CC-PKT-03",
+        siteStatus: "ACTIVE",
+      },
+    });
+
+    const bridgeGuard = await prisma.employee.create({
+      data: {
+        companyId,
+        employeeNumber: `EMP-BRG-${runId}`,
+        externalPayrollCode: `SAGE-777-${runId}`,
+        firstName: "Nomsa",
+        lastName: "Dlamini",
+        status: "active",
+        employeeType: "security_officer",
+        regulatoryProfile: "NBCPSS_GUARD",
+        commencementDate: new Date("2023-01-01T00:00:00.000Z"),
+      },
+    });
+
+    const sheet3 = await prisma.siteTimesheet.create({
+      data: {
+        companyId,
+        siteId: site3.id,
+        periodStart,
+        periodEnd,
+        status: "approved",
+        approvedAt: new Date(),
+      },
+    });
+
+    // Shift 1: Mon 06:00-18:00 SAST with 05:50 SAST early-grace punch snapped to 06:00
+    const s1Start = new Date("2026-06-08T04:00:00.000Z");
+    const s1End = new Date("2026-06-08T16:00:00.000Z");
+    const s1RawIn = new Date("2026-06-08T03:50:00.000Z");
+    const s1 = await prisma.shift.create({
+      data: {
+        companyId,
+        employeeId: bridgeGuard.id,
+        siteId: site3.id,
+        shiftType: "day",
+        startTime: s1Start,
+        endTime: s1End,
+        status: "completed",
+      },
+    });
+    const att1 = await prisma.attendance.create({
+      data: {
+        shiftId: s1.id,
+        rawClockIn: s1RawIn,
+        rawClockOut: s1End,
+        clockIn: s1RawIn,
+        clockOut: s1End,
+        payableStart: s1Start,
+        payableEnd: s1End,
+        hoursWorked: 12,
+        ordinaryHours: 12,
+        overtimeHours: 0,
+        shortTimeHours: 0,
+        status: "completed",
+      },
+    });
+    await prisma.siteTimesheetRow.create({
+      data: {
+        companyId,
+        siteTimesheetId: sheet3.id,
+        siteId: site3.id,
+        workDate: new Date("2026-06-08T00:00:00.000Z"),
+        plannedGuardId: bridgeGuard.id,
+        actualGuardId: bridgeGuard.id,
+        plannedShiftType: "day",
+        actualShiftType: "day",
+        clockIn: s1RawIn,
+        clockOut: s1End,
+        hoursWorked: 12,
+        overtimeHours: 0,
+        shortTimeHours: 0,
+        attendanceStatus: "present",
+        approvalStatus: "approved",
+        sourceShiftId: s1.id,
+        sourceAttendanceId: att1.id,
+      },
+    });
+
+    // Shift 2: Tue 06:00-18:00 SAST left 3h early -> 9h worked, 3h shortTimeHours
+    const s2Start = new Date("2026-06-09T04:00:00.000Z");
+    const s2SchedEnd = new Date("2026-06-09T16:00:00.000Z");
+    const s2ActEnd = new Date("2026-06-09T13:00:00.000Z");
+    const s2 = await prisma.shift.create({
+      data: {
+        companyId,
+        employeeId: bridgeGuard.id,
+        siteId: site3.id,
+        shiftType: "day",
+        startTime: s2Start,
+        endTime: s2SchedEnd,
+        status: "completed",
+      },
+    });
+    const att2 = await prisma.attendance.create({
+      data: {
+        shiftId: s2.id,
+        rawClockIn: s2Start,
+        rawClockOut: s2ActEnd,
+        clockIn: s2Start,
+        clockOut: s2ActEnd,
+        payableStart: s2Start,
+        payableEnd: s2ActEnd,
+        hoursWorked: 9,
+        ordinaryHours: 9,
+        overtimeHours: 0,
+        shortTimeHours: 3,
+        status: "completed",
+      },
+    });
+    await prisma.siteTimesheetRow.create({
+      data: {
+        companyId,
+        siteTimesheetId: sheet3.id,
+        siteId: site3.id,
+        workDate: new Date("2026-06-09T00:00:00.000Z"),
+        plannedGuardId: bridgeGuard.id,
+        actualGuardId: bridgeGuard.id,
+        plannedShiftType: "day",
+        actualShiftType: "day",
+        clockIn: s2Start,
+        clockOut: s2ActEnd,
+        hoursWorked: 9,
+        overtimeHours: 0,
+        shortTimeHours: 3,
+        attendanceStatus: "left_early",
+        approvalStatus: "approved",
+        sourceShiftId: s2.id,
+        sourceAttendanceId: att2.id,
+      },
+    });
+
+    // Shift 3: Wed night 18:00-06:00 SAST -> 12h basic + 12h night + 1 nightShiftCount
+    const s3Start = new Date("2026-06-10T16:00:00.000Z");
+    const s3End = new Date("2026-06-11T04:00:00.000Z");
+    const s3 = await prisma.shift.create({
+      data: {
+        companyId,
+        employeeId: bridgeGuard.id,
+        siteId: site3.id,
+        shiftType: "night",
+        startTime: s3Start,
+        endTime: s3End,
+        status: "completed",
+      },
+    });
+    const att3 = await prisma.attendance.create({
+      data: {
+        shiftId: s3.id,
+        rawClockIn: s3Start,
+        rawClockOut: s3End,
+        clockIn: s3Start,
+        clockOut: s3End,
+        payableStart: s3Start,
+        payableEnd: s3End,
+        hoursWorked: 12,
+        ordinaryHours: 12,
+        overtimeHours: 0,
+        shortTimeHours: 0,
+        isNightShift: true,
+        status: "completed",
+      },
+    });
+    await prisma.siteTimesheetRow.create({
+      data: {
+        companyId,
+        siteTimesheetId: sheet3.id,
+        siteId: site3.id,
+        workDate: new Date("2026-06-10T00:00:00.000Z"),
+        plannedGuardId: bridgeGuard.id,
+        actualGuardId: bridgeGuard.id,
+        plannedShiftType: "night",
+        actualShiftType: "night",
+        clockIn: s3Start,
+        clockOut: s3End,
+        hoursWorked: 12,
+        overtimeHours: 0,
+        shortTimeHours: 0,
+        attendanceStatus: "present",
+        approvalStatus: "approved",
+        sourceShiftId: s3.id,
+        sourceAttendanceId: att3.id,
+      },
+    });
+
+    // Shift 4: Missing clock-out held in EXCEPTION status -> 0h payable and blocks export readiness
+    const s4Start = new Date("2026-06-12T04:00:00.000Z");
+    const s4End = new Date("2026-06-12T16:00:00.000Z");
+    const s4 = await prisma.shift.create({
+      data: {
+        companyId,
+        employeeId: bridgeGuard.id,
+        siteId: site3.id,
+        shiftType: "day",
+        startTime: s4Start,
+        endTime: s4End,
+        status: "active",
+      },
+    });
+    const att4 = await prisma.attendance.create({
+      data: {
+        shiftId: s4.id,
+        rawClockIn: s4Start,
+        clockIn: s4Start,
+        clockOut: null,
+        hoursWorked: 0,
+        overtimeHours: 0,
+        shortTimeHours: 12,
+        status: "EXCEPTION",
+        exceptionReason: "MISSING_OUT_PUNCH",
+      },
+    });
+
+    const previewRes = await app.inject({
+      method: "POST",
+      url: "/payroll-exports/preview",
+      headers: { ...authHeader(ownerToken), "content-type": "application/json" },
+      payload: { periodKey, profileId: defaultProfileId, splitBySite: true },
+    });
+    expect(previewRes.statusCode).toBe(200);
+    const body = previewRes.json();
+
+    const line = (body.lines as Array<Record<string, unknown>>).find(
+      (l) => l.employeeId === bridgeGuard.id && l.siteId === site3.id
+    );
+    expect(line).toBeDefined();
+    expect(line?.basicHours).toBe(33); // 12 + 9 + 12 (no EXCEPTION hours leaked)
+    expect(line?.shortTimeHours).toBe(3);
+    expect(line?.nightShiftHours).toBe(12); // zero leakage from Shift 1's 05:50 punch
+    expect(line?.nightShiftCount).toBe(1);
+
+    expect(body.readiness.unresolvedAttendanceExceptions).toBeGreaterThanOrEqual(1);
+    expect((body.blockers as string[]).some((b) => b.includes("EXCEPTION status"))).toBe(true);
+
+    const csvContent = String(body.renderedPreview?.content ?? "");
+    expect(csvContent).toContain(`SAGE-777-${runId}`);
+    expect(csvContent).toContain(",1000,Ordinary Hours,33.00");
+    expect(csvContent).toContain(",1040,Night Shift Allowance Hours,12.00");
+    expect(csvContent).toContain(",1045,Night Shift Allowance Shifts,1");
+    expect(csvContent).toContain(",1050,Short Time Hours,3.00");
+
+    // Once EXCEPTION attendance is resolved, unresolvedAttendanceExceptions clears
+    await prisma.attendance.update({
+      where: { id: att4.id },
+      data: { clockOut: s4End, payableStart: s4Start, payableEnd: s4End, hoursWorked: 12, shortTimeHours: 0, status: "completed", exceptionReason: null },
+    });
+    const afterResolveRes = await app.inject({
+      method: "GET",
+      url: `/payroll-exports/readiness?periodKey=${periodKey}`,
+      headers: authHeader(ownerToken),
+    });
+    expect(afterResolveRes.statusCode).toBe(200);
+    expect(afterResolveRes.json().readiness.unresolvedAttendanceExceptions).toBe(0);
+  });
 });

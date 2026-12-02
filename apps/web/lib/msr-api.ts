@@ -607,11 +607,16 @@ export async function reviewAttendanceException(
   id: string,
   action: "approve" | "reject" | "resolve" | "under_review" | "mark_absent",
   reviewNote?: string,
-  obNumber?: string
+  obNumber?: string,
+  extra?: {
+    resolvedClockIn?: string;
+    resolvedClockOut?: string;
+    overtimeApproved?: boolean;
+  }
 ): Promise<AttendanceException> {
   const res = await authFetch(`/attendance-exceptions/${id}/review`, token, {
     method: "PATCH",
-    body: JSON.stringify({ action, reviewNote, obNumber }),
+    body: JSON.stringify({ action, reviewNote, obNumber, ...extra }),
   });
   return parseJson(res, "Failed to review exception");
 }

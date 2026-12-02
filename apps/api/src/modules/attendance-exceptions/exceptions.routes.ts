@@ -101,6 +101,9 @@ export async function attendanceExceptionsRoutes(app: FastifyInstance) {
       action: parsed.data.action,
       reviewNote: parsed.data.reviewNote,
       obNumber: parsed.data.obNumber,
+      resolvedClockIn: parsed.data.resolvedClockIn ? new Date(parsed.data.resolvedClockIn) : undefined,
+      resolvedClockOut: parsed.data.resolvedClockOut ? new Date(parsed.data.resolvedClockOut) : undefined,
+      overtimeApproved: parsed.data.overtimeApproved,
     });
     if (!updated) {
       return reply.code(404).send({ error: "Not found", message: "Exception not found" });

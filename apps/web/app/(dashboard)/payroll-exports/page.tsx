@@ -44,6 +44,8 @@ const DEFAULT_CODES: Required<PayCodeMapping> = {
   sundayHours: "1020",
   publicHolidayHours: "1030",
   nightShiftHours: "1040",
+  nightShiftCount: "1045",
+  shortTimeHours: "1050",
   annualLeaveHours: "2000",
   sickLeaveHours: "2010",
   familyLeaveHours: "2020",
@@ -57,6 +59,8 @@ const CODE_FIELDS: Array<{ key: keyof PayCodeMapping; label: string }> = [
   { key: "sundayHours", label: "Sunday Hours" },
   { key: "publicHolidayHours", label: "Public Holiday Hours" },
   { key: "nightShiftHours", label: "Night Shift Allowance Hours" },
+  { key: "nightShiftCount", label: "Night Shift Allowance Shifts" },
+  { key: "shortTimeHours", label: "Short Time Deduction Hours" },
   { key: "annualLeaveHours", label: "Annual Leave Hours" },
   { key: "sickLeaveHours", label: "Sick Leave Hours" },
   { key: "familyLeaveHours", label: "Family Leave Hours" },
@@ -669,15 +673,17 @@ export default function PayrollExportsPage() {
 
           {/* Totals Strip */}
           {preview && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-3">
               {[
                 { label: "Employees", val: String(preview.summary.employeeCount) },
                 { label: "Export Lines", val: String(preview.summary.lineCount) },
                 { label: "Basic Hrs", val: num(preview.summary.totalBasicHours) },
                 { label: "Overtime Hrs", val: num(preview.summary.totalOvertimeHours) },
+                { label: "Short Time Hrs", val: num(preview.summary.totalShortTimeHours) },
                 { label: "Sunday Hrs", val: num(preview.summary.totalSundayHours) },
                 { label: "Holiday Hrs", val: num(preview.summary.totalPublicHolidayHours) },
                 { label: "Night Hrs", val: num(preview.summary.totalNightShiftHours) },
+                { label: "Night Shifts", val: String(preview.summary.totalNightShiftCount ?? 0) },
                 { label: "Paid Leave Hrs", val: num(preview.summary.totalPaidLeaveHours) },
               ].map((stat) => (
                 <Card key={stat.label} className="p-3 text-center">
@@ -734,9 +740,10 @@ export default function PayrollExportsPage() {
                       <th className="px-3 py-2 text-left">Site / Cost Ctr</th>
                       <th className="px-3 py-2 text-right">Basic</th>
                       <th className="px-3 py-2 text-right">OT</th>
+                      <th className="px-3 py-2 text-right">Short</th>
                       <th className="px-3 py-2 text-right">Sun</th>
                       <th className="px-3 py-2 text-right">PH</th>
-                      <th className="px-3 py-2 text-right">Night</th>
+                      <th className="px-3 py-2 text-right">Night (Shifts)</th>
                       <th className="px-3 py-2 text-right">Annual</th>
                       <th className="px-3 py-2 text-right">Sick</th>
                       <th className="px-3 py-2 text-right">Other Paid</th>
@@ -768,9 +775,12 @@ export default function PayrollExportsPage() {
                         </td>
                         <td className="px-3 py-2 text-right font-mono">{num(line.basicHours)}</td>
                         <td className="px-3 py-2 text-right font-mono">{num(line.overtimeHours)}</td>
+                        <td className="px-3 py-2 text-right font-mono text-red-700">{num(line.shortTimeHours)}</td>
                         <td className="px-3 py-2 text-right font-mono">{num(line.sundayHours)}</td>
                         <td className="px-3 py-2 text-right font-mono">{num(line.publicHolidayHours)}</td>
-                        <td className="px-3 py-2 text-right font-mono">{num(line.nightShiftHours)}</td>
+                        <td className="px-3 py-2 text-right font-mono">
+                          {num(line.nightShiftHours)} ({line.nightShiftCount ?? 0})
+                        </td>
                         <td className="px-3 py-2 text-right font-mono">{num(line.annualLeaveHours)}</td>
                         <td className="px-3 py-2 text-right font-mono">{num(line.sickLeaveHours)}</td>
                         <td className="px-3 py-2 text-right font-mono">
@@ -1078,9 +1088,10 @@ export default function PayrollExportsPage() {
                     <th className="px-3 py-2 text-left">Site / Cost Ctr</th>
                     <th className="px-3 py-2 text-right">Basic</th>
                     <th className="px-3 py-2 text-right">OT</th>
+                    <th className="px-3 py-2 text-right">Short</th>
                     <th className="px-3 py-2 text-right">Sun</th>
                     <th className="px-3 py-2 text-right">PH</th>
-                    <th className="px-3 py-2 text-right">Night</th>
+                    <th className="px-3 py-2 text-right">Night (Shifts)</th>
                     <th className="px-3 py-2 text-right">Paid Leave</th>
                     <th className="px-3 py-2 text-right">Unpaid</th>
                   </tr>
@@ -1096,9 +1107,12 @@ export default function PayrollExportsPage() {
                       </td>
                       <td className="px-3 py-2 text-right font-mono">{num(l.basicHours)}</td>
                       <td className="px-3 py-2 text-right font-mono">{num(l.overtimeHours)}</td>
+                      <td className="px-3 py-2 text-right font-mono text-red-700">{num(l.shortTimeHours)}</td>
                       <td className="px-3 py-2 text-right font-mono">{num(l.sundayHours)}</td>
                       <td className="px-3 py-2 text-right font-mono">{num(l.publicHolidayHours)}</td>
-                      <td className="px-3 py-2 text-right font-mono">{num(l.nightShiftHours)}</td>
+                      <td className="px-3 py-2 text-right font-mono">
+                        {num(l.nightShiftHours)} ({l.nightShiftCount ?? 0})
+                      </td>
                       <td className="px-3 py-2 text-right font-mono">
                         {num(
                           Number(l.annualLeaveHours) +

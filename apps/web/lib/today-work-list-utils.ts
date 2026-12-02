@@ -7,6 +7,23 @@ import type {
   RosterContinuityOverview,
 } from "./roster-api";
 
+export interface SiteSlaCoverageItem {
+  siteId: string;
+  siteName: string;
+  contractedPostHours: number;
+  verifiedActualHours: number;
+  coverageVariancePercent: number | null;
+  varianceHours: number;
+}
+
+export interface DashboardSlaCoverage {
+  contractedPostHours: number;
+  verifiedActualHours: number;
+  coverageVariancePercent: number | null;
+  varianceHours: number;
+  bySite: SiteSlaCoverageItem[];
+}
+
 export interface AttendanceTrendDay {
   date: string;
   label: string;
@@ -17,6 +34,7 @@ export interface AttendanceTrendDay {
 }
 
 export interface DashboardWorkData {
+  slaCoverage?: DashboardSlaCoverage;
   operationalAlerts?: OperationalAlert[];
   alertCounts?: AlertCounts;
   exportReadiness?: {

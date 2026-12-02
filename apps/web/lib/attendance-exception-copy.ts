@@ -91,6 +91,12 @@ const EXCEPTION_COPY: Record<
     howToFix:
       "Delete the duplicate so the shift is not counted twice, then mark the issue Attendance corrected.",
   },
+  REST_PERIOD_VIOLATION: {
+    title: "Rest period violation (<12h)",
+    description: "Consecutive shifts across sites left less than the mandatory 12-hour daily rest period (including back-to-back double shifts).",
+    howToFix:
+      "Verify whether a reliever covered one of the shifts or whether supervisor rest authorization applies before confirming.",
+  },
 };
 
 const GENERIC_HOW_TO_FIX =

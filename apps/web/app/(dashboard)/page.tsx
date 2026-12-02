@@ -17,6 +17,7 @@ import { DashboardKpiCards } from "@/components/dashboard/DashboardKpiCards";
 import { WorkforceOverviewCard } from "@/components/dashboard/WorkforceOverviewCard";
 import { AttendanceTrendCard } from "@/components/dashboard/AttendanceTrendCard";
 import { PlethoraAiPanel } from "@/components/dashboard/PlethoraAiPanel";
+import { SiteCoverageSlaCard } from "@/components/dashboard/SiteCoverageSlaCard";
 import { useDashboardOperationalSummary } from "@/lib/use-dashboard-operational-summary";
 
 const CORE_WORKFLOW_HREFS = [
@@ -230,6 +231,9 @@ export default function OperationsHome() {
           />
         </div>
       </div>
+
+      {/* Site SLA Coverage (Contracted vs Approved Actual Hours) */}
+      <SiteCoverageSlaCard slaCoverage={dashboard?.slaCoverage} compact />
 
       {/* Core Daily Workflows */}
       {!anyAccessibleModule ? (

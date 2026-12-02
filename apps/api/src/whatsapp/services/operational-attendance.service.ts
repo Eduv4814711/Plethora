@@ -1,6 +1,6 @@
 import { prisma } from "../../lib/prisma.js";
 import { haversineDistance, toGeoNumber } from "../../lib/geo.js";
-import { calculateHours } from "../../services/attendance.service.js";
+import * as attendanceService from "../../services/attendance.service.js";
 import { triggerPostClockExceptionSync } from "../../modules/attendance-exceptions/post-clock-sync.js";
 import { createAuditLog } from "../../lib/audit.js";
 import { operationalEventBus } from "../../lib/events.js";
@@ -318,6 +318,8 @@ export async function validateAndRecordOperationalAttendance(
         const data = {
           ...common,
           status: "clocked_in",
+          rawClockIn: current?.rawClockIn ?? now,
+          deviceId: current?.deviceId ?? payload.whatsappNumber ?? "whatsapp",
           clockIn: now,
           clockInLat: payload.latitude,
           clockInLng: payload.longitude,
@@ -328,17 +330,38 @@ export async function validateAndRecordOperationalAttendance(
               data: { shiftId: shift.id, source: "clock_in", ...data },
             })) ?? ({ id: "att-created", shiftId: shift.id, source: "clock_in", ...data } as any);
       } else {
-        const hours = calculateHours(current!.clockIn!, now, shift.startTime, shift.endTime);
+        const serviceKeys = Object.keys(attendanceService);
+        const calcFields =
+          serviceKeys.includes("evaluateShiftAttendanceWithCompanyRules") &&
+          serviceKeys.includes("attendanceFieldsFromEngineResult") &&
+          typeof attendanceService.evaluateShiftAttendanceWithCompanyRules === "function" &&
+          typeof attendanceService.attendanceFieldsFromEngineResult === "function"
+            ? attendanceService.attendanceFieldsFromEngineResult(
+                await attendanceService.evaluateShiftAttendanceWithCompanyRules({
+                  companyId: shift.companyId,
+                  shiftId: shift.id,
+                  scheduledIn: shift.startTime,
+                  scheduledOut: shift.endTime,
+                  actualIn: current!.clockIn!,
+                  actualOut: now,
+                  managerApprovedOt: current!.overtimeApproved ?? false,
+                  employee: shift.employee ?? employee,
+                })
+              )
+            : {
+                ...attendanceService.calculateHours(current!.clockIn!, now, shift.startTime, shift.endTime),
+                status: "completed",
+              };
         // Guarded write: only the first clock-out wins, even under concurrency.
         const updated = await tx.attendance.updateMany({
           where: { id: current!.id, clockIn: { not: null }, clockOut: null },
           data: {
             ...common,
-            status: "completed",
+            rawClockOut: current!.rawClockOut ?? now,
             clockOut: now,
             clockOutLat: payload.latitude,
             clockOutLng: payload.longitude,
-            ...hours,
+            ...calcFields,
           },
         });
         if (updated.count === 0) {

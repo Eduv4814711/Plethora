@@ -6,10 +6,17 @@ import {
   getNightAllowanceRateForDate,
   getSastDayOfWeek,
   LabourComplianceSettings,
+  RegulatoryProfile,
   SA_NBCPSS_RULES,
   toSastDate,
   toSastDateKey,
 } from "../lib/sa-labour-rules.config.js";
+import {
+  computeNightWindowMinutes,
+  determineLogicalShiftDateSast,
+} from "./attendance-calculation.engine.js";
+
+export { computeNightWindowMinutes };
 
 export type ComplianceFlagCode =
   | "WEEKLY_OT_CAP_EXCEEDED"
@@ -42,6 +49,10 @@ export interface ShiftClassificationInput {
   mealIntervalPaid?: boolean;
   mealIntervalMinutes?: number;
   employeeCategory?: BceaEmployeeCategory;
+  regulatoryProfile?: RegulatoryProfile;
+  workWeekDays?: number | null;
+  /** True when scheduled shift resulted in an unexcused absence (adds full scheduled duration to shortTimeHours) */
+  isUnexcusedAbsence?: boolean;
   /** True for pre-period carryover shifts strictly used to accumulate weekly ordinary caps */
   isCarryoverContextOnly?: boolean;
 }
@@ -55,6 +66,7 @@ export interface ClassifiedShiftBreakdown {
   sundayHours: number;
   sundayDoubleHours: number;
   publicHolidayHours: number;
+  shortTimeHours: number;
   nightShiftHours: number;
   nightShiftCount: number;
   nightAllowanceRand: number;
@@ -80,6 +92,7 @@ export interface GuardPeriodSummary {
   sundayHours: number;
   sundayDoubleHours: number;
   publicHolidayHours: number;
+  shortTimeHours: number;
   nightShiftHours: number;
   nightShiftCount: number;
   nightAllowanceTotalRand: number;
@@ -101,39 +114,6 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
-/**
- * Computes exact minutes overlapping the SA statutory night window `[18:00, 06:00]` SAST.
- */
-export function computeNightWindowMinutes(startUtc: Date, endUtc: Date): number {
-  if (endUtc.getTime() <= startUtc.getTime()) return 0;
-
-  const startSast = toSastDate(startUtc);
-  const startDayFloorUtcMs = Date.UTC(
-    startSast.getUTCFullYear(),
-    startSast.getUTCMonth(),
-    startSast.getUTCDate(),
-  );
-  const endSastMs = startSast.getTime() + (endUtc.getTime() - startUtc.getTime());
-  const startSastMs = startSast.getTime();
-
-  // Check each overlapping SAST calendar day starting 1 day before startSast through endSast
-  const daySpan = Math.ceil((endSastMs - startDayFloorUtcMs) / 86_400_000) + 1;
-  let nightMs = 0;
-
-  for (let offset = -1; offset <= daySpan; offset++) {
-    const dayStart = startDayFloorUtcMs + offset * 86_400_000;
-    const windowStart = dayStart + SA_NBCPSS_RULES.nightWindowStartHour * MS_PER_HOUR; // 18:00
-    const windowEnd = dayStart + (24 + SA_NBCPSS_RULES.nightWindowEndHour) * MS_PER_HOUR; // next day 06:00
-    const overlapStart = Math.max(startSastMs, windowStart);
-    const overlapEnd = Math.min(endSastMs, windowEnd);
-    if (overlapEnd > overlapStart) {
-      nightMs += overlapEnd - overlapStart;
-    }
-  }
-
-  return Math.round(nightMs / MS_PER_MIN);
-}
-
 interface DaySegment {
   dateKey: string;
   grossMinutes: number;
@@ -150,6 +130,16 @@ function buildShiftSegments(
 ): DaySegment[] {
   const totalGrossMin = Math.max(0, Math.round((endUtc.getTime() - startUtc.getTime()) / MS_PER_MIN));
   if (totalGrossMin <= 0) return [];
+
+  if (mode === "majority_day") {
+    return [
+      {
+        dateKey: determineLogicalShiftDateSast(startUtc, endUtc),
+        grossMinutes: totalGrossMin,
+        nightMinutes: computeNightWindowMinutes(startUtc, endUtc),
+      },
+    ];
+  }
 
   if (mode === "shift_start_day") {
     return [
@@ -190,12 +180,23 @@ function buildShiftSegments(
   return segments;
 }
 
-function getCategoryCaps(category: BceaEmployeeCategory) {
+function getCategoryCaps(category: BceaEmployeeCategory, workWeekDays?: number | null) {
   if (category === "general") {
+    const dailyMax =
+      workWeekDays != null && workWeekDays > 5
+        ? SA_NBCPSS_RULES.generalStaffMaxDailyHoursSixDay
+        : SA_NBCPSS_RULES.generalStaffMaxDailyHoursFiveDay;
     return {
       weeklyOrdinaryHours: SA_NBCPSS_RULES.generalStaffMaxWeeklyOrdinaryHours,
-      dailyMaxHours: SA_NBCPSS_RULES.generalStaffMaxDailyHours,
+      dailyMaxHours: dailyMax,
       weeklyOvertimeCapHours: SA_NBCPSS_RULES.maxWeeklyOvertimeHours,
+    };
+  }
+  if (category === "bcea_exempt") {
+    return {
+      weeklyOrdinaryHours: 168,
+      dailyMaxHours: 24,
+      weeklyOvertimeCapHours: 168,
     };
   }
   return {
@@ -290,18 +291,47 @@ export function classifyEmployeePeriodShifts(params: {
   let sumSundayOrdMin = 0;
   let sumSundayDblMin = 0;
   let sumHolidayMin = 0;
+  let sumShortTimeMin = 0;
   let sumNightMin = 0;
   let sumNightCount = 0;
   let sumNightAllowanceRand = 0;
 
   for (let idx = 0; idx < sorted.length; idx++) {
     const shift = sorted[idx];
+    const shiftDateKey = toSastDateKey(shift.startTime);
+
+    if (shift.isUnexcusedAbsence) {
+      const absenceMin =
+        shift.scheduledStartTime && shift.scheduledEndTime
+          ? Math.max(0, Math.round((shift.scheduledEndTime.getTime() - shift.scheduledStartTime.getTime()) / MS_PER_MIN))
+          : Math.max(0, Math.round((shift.endTime.getTime() - shift.startTime.getTime()) / MS_PER_MIN)) || 720;
+      if (!shift.isCarryoverContextOnly) {
+        byShiftId.set(shift.id, {
+          id: shift.id,
+          dateKey: shiftDateKey,
+          totalHours: 0,
+          basicHours: 0,
+          overtimeHours: 0,
+          sundayHours: 0,
+          sundayDoubleHours: 0,
+          publicHolidayHours: 0,
+          shortTimeHours: round2(absenceMin / 60),
+          nightShiftHours: 0,
+          nightShiftCount: 0,
+          nightAllowanceRand: 0,
+          mealDeductionHours: 0,
+          flags: [],
+        });
+        sumShortTimeMin += absenceMin;
+      }
+      continue;
+    }
+
     const grossMin = Math.max(
       0,
       Math.round((shift.endTime.getTime() - shift.startTime.getTime()) / MS_PER_MIN),
     );
     const shiftFlags: ComplianceFlag[] = [];
-    const shiftDateKey = toSastDateKey(shift.startTime);
 
     // Deduct unpaid meal interval if configured by site and shift exceeds 5 hours
     const mealPaid = shift.mealIntervalPaid ?? true;
@@ -334,16 +364,19 @@ export function classifyEmployeePeriodShifts(params: {
         : null;
 
     // Rest check: gap since previous worked shift (only warn on period shifts)
-    if (idx > 0 && !shift.isCarryoverContextOnly) {
+    if (idx > 0 && !shift.isCarryoverContextOnly && !sorted[idx - 1].isUnexcusedAbsence) {
       const prev = sorted[idx - 1];
       const gapHours = (shift.startTime.getTime() - prev.endTime.getTime()) / MS_PER_HOUR;
       if (gapHours >= 0 && gapHours < SA_NBCPSS_RULES.minDailyRestHours) {
+        const isBackToBack = gapHours < 2;
         const flag: ComplianceFlag = {
           code: "DAILY_REST_UNDER_12H",
           severity: gapHours < 8 ? "error" : "warning",
           dateKey: shiftDateKey,
           hoursDelta: round2(SA_NBCPSS_RULES.minDailyRestHours - gapHours),
-          message: `Only ${round2(gapHours)}h rest after previous shift (minimum 12h required)`,
+          message: isBackToBack
+            ? `Back-to-back double shift (${round2(gapHours)}h rest after previous shift; minimum 12h required)`
+            : `Only ${round2(gapHours)}h rest after previous shift (minimum 12h required)`,
         };
         shiftFlags.push(flag);
         allFlags.push(flag);
@@ -351,8 +384,10 @@ export function classifyEmployeePeriodShifts(params: {
     }
 
     // Daily >12h check
+    const category = shift.employeeCategory ?? defaultCat;
+    const isExempt = category === "bcea_exempt" || shift.regulatoryProfile === "BCEA_EXEMPT";
     const netHours = netWorkedMin / 60;
-    if (!shift.isCarryoverContextOnly && netHours > SA_NBCPSS_RULES.securityOfficerMaxDailyHours + 0.01) {
+    if (!isExempt && !shift.isCarryoverContextOnly && netHours > SA_NBCPSS_RULES.securityOfficerMaxDailyHours + 0.01) {
       const flag: ComplianceFlag = {
         code: "DAILY_HOURS_OVER_12",
         severity: "warning",
@@ -364,11 +399,11 @@ export function classifyEmployeePeriodShifts(params: {
       allFlags.push(flag);
     }
 
-    // Night shift qualification based on full shift span
+    // Night shift qualification based on full shift span (BCEA_EXEMPT excluded from night allowance)
     const totalShiftNightMin = computeNightWindowMinutes(shift.startTime, shift.endTime);
     const nightRatio = grossMin > 0 ? totalShiftNightMin / grossMin : 0;
     const isNightQualifying =
-      netWorkedMin > 0 && nightRatio >= SA_NBCPSS_RULES.nightShiftQualifyingThresholdRatio;
+      !isExempt && netWorkedMin > 0 && nightRatio >= SA_NBCPSS_RULES.nightShiftQualifyingThresholdRatio;
     const nightAllowance = isNightQualifying ? getNightAllowanceRateForDate(shift.startTime) : 0;
 
     // Split into SAST calendar segments according to company boundary mode
@@ -379,8 +414,7 @@ export function classifyEmployeePeriodShifts(params: {
     );
     const segGrossTotal = segments.reduce((acc, s) => acc + s.grossMinutes, 0) || 1;
 
-    const category = shift.employeeCategory ?? defaultCat;
-    const caps = getCategoryCaps(category);
+    const caps = getCategoryCaps(category, shift.workWeekDays);
     const weeklyOrdCapMin = caps.weeklyOrdinaryHours * 60;
     let remainingDailyOrdinaryMin = caps.dailyMaxHours * 60;
 
@@ -389,8 +423,18 @@ export function classifyEmployeePeriodShifts(params: {
     let shiftSunOrdMin = 0;
     let shiftSunDblMin = 0;
     let shiftHolidayMin = 0;
+    const shiftShortTimeMin =
+      scheduledNetCapMin !== null ? Math.max(0, scheduledNetCapMin - netWorkedMin) : 0;
     let remainingScheduledMin = scheduledNetCapMin ?? netWorkedMin;
 
+    if (isExempt) {
+      // BCEA earnings-threshold exempt: track presence only, zero overtime/Sunday/PH buckets
+      shiftBasicMin = netWorkedMin;
+      const weekKey = getIsoWeekStartKey(shiftDateKey);
+      if (!shift.isCarryoverContextOnly) periodWeekSet.add(weekKey);
+      if (!weeklyCategory.has(weekKey)) weeklyCategory.set(weekKey, category);
+      weeklyOrdinaryMinUsed.set(weekKey, (weeklyOrdinaryMinUsed.get(weekKey) ?? 0) + netWorkedMin);
+    } else {
     let allocatedNetSoFar = 0;
     for (let sIdx = 0; sIdx < segments.length; sIdx++) {
       const seg = segments[sIdx];
@@ -475,10 +519,13 @@ export function classifyEmployeePeriodShifts(params: {
         (weeklyOvertimeMinUsed.get(weekKey) ?? 0) + totalSegOtMin,
       );
     }
+    }
 
     if (!shift.isCarryoverContextOnly) {
       const scaledNightMin =
-        grossMin > 0 ? Math.min(netWorkedMin, Math.round((totalShiftNightMin * netWorkedMin) / grossMin)) : 0;
+        !isExempt && grossMin > 0
+          ? Math.min(netWorkedMin, Math.round((totalShiftNightMin * netWorkedMin) / grossMin))
+          : 0;
 
       byShiftId.set(shift.id, {
         id: shift.id,
@@ -489,6 +536,7 @@ export function classifyEmployeePeriodShifts(params: {
         sundayHours: round2(shiftSunOrdMin / 60),
         sundayDoubleHours: round2(shiftSunDblMin / 60),
         publicHolidayHours: round2(shiftHolidayMin / 60),
+        shortTimeHours: round2(shiftShortTimeMin / 60),
         nightShiftHours: round2(scaledNightMin / 60),
         nightShiftCount: isNightQualifying ? 1 : 0,
         nightAllowanceRand: nightAllowance,
@@ -498,17 +546,15 @@ export function classifyEmployeePeriodShifts(params: {
 
       sumWorkedMin += netWorkedMin;
       sumBasicMin += shiftBasicMin;
-      sumOtTotals();
-      function sumOtTotals() {
-        sumOvertimeMin += shiftOtMin;
-        sumSundayOrdMin += shiftSunOrdMin;
-        sumSundayDblMin += shiftSunDblMin;
-        sumHolidayMin += shiftHolidayMin;
-        sumNightMin += scaledNightMin;
-        if (isNightQualifying) {
-          sumNightCount += 1;
-          sumNightAllowanceRand += nightAllowance;
-        }
+      sumOvertimeMin += shiftOtMin;
+      sumSundayOrdMin += shiftSunOrdMin;
+      sumSundayDblMin += shiftSunDblMin;
+      sumHolidayMin += shiftHolidayMin;
+      sumShortTimeMin += shiftShortTimeMin;
+      sumNightMin += scaledNightMin;
+      if (isNightQualifying) {
+        sumNightCount += 1;
+        sumNightAllowanceRand += nightAllowance;
       }
     }
   }
@@ -548,7 +594,7 @@ export function classifyEmployeePeriodShifts(params: {
     const ordWorkedHours = round2((weeklyOrdinaryMinUsed.get(weekStartKey) ?? 0) / 60);
     const otWorkedHours = round2((weeklyOvertimeMinUsed.get(weekStartKey) ?? 0) / 60);
 
-    if (otWorkedHours > caps.weeklyOvertimeCapHours + 0.01) {
+    if (cat !== "bcea_exempt" && otWorkedHours > caps.weeklyOvertimeCapHours + 0.01) {
       allFlags.push({
         code: "WEEKLY_OT_CAP_EXCEEDED",
         severity: "warning",
@@ -559,11 +605,12 @@ export function classifyEmployeePeriodShifts(params: {
     }
 
     // Only enforce 36h check on weeks where guard actually worked >= 4 shifts (avoid flagging 1-shift partial boundary weeks)
-    let restCapMet = params.settings.fortnightlyRestEnabled
-      ? true
-      : weekIntervals.length < 4
+    let restCapMet =
+      cat === "bcea_exempt" || params.settings.fortnightlyRestEnabled
         ? true
-        : maxGapHours >= SA_NBCPSS_RULES.minWeeklyRestHours - 0.01;
+        : weekIntervals.length < 4
+          ? true
+          : maxGapHours >= SA_NBCPSS_RULES.minWeeklyRestHours - 0.01;
 
     if (!restCapMet) {
       allFlags.push({
@@ -586,7 +633,7 @@ export function classifyEmployeePeriodShifts(params: {
     });
   }
 
-  if (params.settings.fortnightlyRestEnabled && weeklyBuckets.length >= 2) {
+  if (defaultCat !== "bcea_exempt" && params.settings.fortnightlyRestEnabled && weeklyBuckets.length >= 2) {
     for (let i = 0; i < weeklyBuckets.length - 1; i++) {
       const w1 = weeklyBuckets[i];
       const w2 = weeklyBuckets[i + 1];
@@ -632,6 +679,7 @@ export function classifyEmployeePeriodShifts(params: {
     sundayHours: round2(sumSundayOrdMin / 60),
     sundayDoubleHours: round2(sumSundayDblMin / 60),
     publicHolidayHours: round2(sumHolidayMin / 60),
+    shortTimeHours: round2(sumShortTimeMin / 60),
     nightShiftHours: round2(sumNightMin / 60),
     nightShiftCount: sumNightCount,
     nightAllowanceTotalRand: round2(sumNightAllowanceRand),

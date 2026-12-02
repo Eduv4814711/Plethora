@@ -1,7 +1,8 @@
 export type ObBookMode = "REQUIRED" | "OPTIONAL_WHEN_DIGITAL" | "OPTIONAL";
 export type PsiraEnforcementMode = "BLOCK" | "WARN" | "OFF";
-export type OvernightBoundaryMode = "shift_start_day" | "midnight_split";
-export type BceaEmployeeCategory = "security_officer" | "general" | "security_averaging";
+export type OvernightBoundaryMode = "majority_day" | "shift_start_day" | "midnight_split";
+export type RegulatoryProfile = "NBCPSS_GUARD" | "BCEA_STANDARD" | "BCEA_EXEMPT";
+export type BceaEmployeeCategory = "security_officer" | "general" | "security_averaging" | "bcea_exempt";
 export type PsiraGrade = "E" | "D" | "C" | "B" | "A";
 
 export interface LabourComplianceSettings {
@@ -12,6 +13,10 @@ export interface LabourComplianceSettings {
   overnightBoundaryMode: OvernightBoundaryMode;
   sundayDoubleRateSplit: boolean;
   fortnightlyRestEnabled: boolean;
+  earlyGraceMinutes: number;
+  lateGraceMinutes: number;
+  requireOvertimeApproval: boolean;
+  bceaEarningsThresholdRand: number;
 }
 
 export const DEFAULT_LABOUR_COMPLIANCE_SETTINGS: LabourComplianceSettings = {
@@ -19,9 +24,13 @@ export const DEFAULT_LABOUR_COMPLIANCE_SETTINGS: LabourComplianceSettings = {
   psiraEnforcementMode: "WARN",
   averagingEnabled: false,
   averagingWeeks: 4,
-  overnightBoundaryMode: "shift_start_day",
+  overnightBoundaryMode: "majority_day",
   sundayDoubleRateSplit: false,
   fortnightlyRestEnabled: false,
+  earlyGraceMinutes: 15,
+  lateGraceMinutes: 5,
+  requireOvertimeApproval: true,
+  bceaEarningsThresholdRand: 269900.9,
 };
 
 /**
@@ -29,12 +38,17 @@ export const DEFAULT_LABOUR_COMPLIANCE_SETTINGS: LabourComplianceSettings = {
  * (NBCPSS Main Collective Agreement + BCEA Act 75 of 1997 + Public Holidays Act 36 of 1994).
  */
 export const SA_NBCPSS_RULES = {
-  version: "2025-2026-MCA-v1",
+  version: "2026-05-MCA-v2",
   securityOfficerMaxWeeklyOrdinaryHours: 48,
   generalStaffMaxWeeklyOrdinaryHours: 45,
   securityOfficerMaxDailyHours: 12,
   generalStaffMaxDailyHours: 9,
+  generalStaffMaxDailyHoursFiveDay: 9,
+  generalStaffMaxDailyHoursSixDay: 8,
   maxWeeklyOvertimeHours: 10,
+  bceaEarningsThresholdRand: 269900.9, // BCEA Determination effective May 2026
+  defaultEarlyGraceMinutes: 15,
+  defaultLateGraceMinutes: 5,
   overtimeMultiplier: 1.5,
   sundayOrdinaryMultiplier: 1.5,
   sundayDoubleMultiplier: 2.0,
@@ -97,6 +111,27 @@ export function parseLabourComplianceSettings(rawSettings: unknown): LabourCompl
     typeof obj.averagingWeeks === "number" && Number.isFinite(obj.averagingWeeks)
       ? Math.round(obj.averagingWeeks)
       : DEFAULT_LABOUR_COMPLIANCE_SETTINGS.averagingWeeks;
+  const rawEarlyGrace =
+    typeof obj.earlyGraceMinutes === "number" && Number.isFinite(obj.earlyGraceMinutes)
+      ? Math.round(obj.earlyGraceMinutes)
+      : DEFAULT_LABOUR_COMPLIANCE_SETTINGS.earlyGraceMinutes;
+  const rawLateGrace =
+    typeof obj.lateGraceMinutes === "number" && Number.isFinite(obj.lateGraceMinutes)
+      ? Math.round(obj.lateGraceMinutes)
+      : DEFAULT_LABOUR_COMPLIANCE_SETTINGS.lateGraceMinutes;
+  const rawThreshold =
+    typeof obj.bceaEarningsThresholdRand === "number" &&
+    Number.isFinite(obj.bceaEarningsThresholdRand) &&
+    obj.bceaEarningsThresholdRand >= 0
+      ? obj.bceaEarningsThresholdRand
+      : DEFAULT_LABOUR_COMPLIANCE_SETTINGS.bceaEarningsThresholdRand;
+
+  const overnightBoundaryMode: OvernightBoundaryMode =
+    boundaryRaw === "shift_start_day"
+      ? "shift_start_day"
+      : boundaryRaw === "midnight_split"
+        ? "midnight_split"
+        : "majority_day";
 
   return {
     obBookMode: VALID_OB_MODES.has(obRaw as ObBookMode)
@@ -107,10 +142,16 @@ export function parseLabourComplianceSettings(rawSettings: unknown): LabourCompl
       : DEFAULT_LABOUR_COMPLIANCE_SETTINGS.psiraEnforcementMode,
     averagingEnabled: Boolean(obj.averagingEnabled),
     averagingWeeks: Math.max(2, Math.min(16, rawAvgWeeks)),
-    overnightBoundaryMode:
-      boundaryRaw === "midnight_split" ? "midnight_split" : "shift_start_day",
+    overnightBoundaryMode,
     sundayDoubleRateSplit: Boolean(obj.sundayDoubleRateSplit),
     fortnightlyRestEnabled: Boolean(obj.fortnightlyRestEnabled),
+    earlyGraceMinutes: Math.max(0, Math.min(60, rawEarlyGrace)),
+    lateGraceMinutes: Math.max(0, Math.min(60, rawLateGrace)),
+    requireOvertimeApproval:
+      typeof obj.requireOvertimeApproval === "boolean"
+        ? obj.requireOvertimeApproval
+        : DEFAULT_LABOUR_COMPLIANCE_SETTINGS.requireOvertimeApproval,
+    bceaEarningsThresholdRand: rawThreshold,
   };
 }
 
@@ -136,11 +177,80 @@ export function resolveSitePsiraMode(
   return parseLabourComplianceSettings(companySettings).psiraEnforcementMode;
 }
 
+const VALID_REGULATORY_PROFILES = new Set<RegulatoryProfile>([
+  "NBCPSS_GUARD",
+  "BCEA_STANDARD",
+  "BCEA_EXEMPT",
+]);
+
+/**
+ * Resolves the authoritative SA regulatory profile for an employee:
+ * 1. Explicit `regulatoryProfile` ("NBCPSS_GUARD" | "BCEA_STANDARD" | "BCEA_EXEMPT")
+ * 2. Automatic `BCEA_EXEMPT` when `annualEarnings >= threshold` (R269,900.90 May 2026)
+ * 3. Legacy `bceaSectorOverride === "BCEA_GENERAL"` or `employeeType === "general"` -> `BCEA_STANDARD`
+ * 4. Default -> `NBCPSS_GUARD`
+ */
+export function resolveRegulatoryProfile(
+  employee: {
+    employeeType?: string | null;
+    bceaSectorOverride?: string | null;
+    regulatoryProfile?: string | null;
+    annualEarnings?: unknown;
+  },
+  companySettings?: unknown,
+): RegulatoryProfile {
+  const explicitRaw =
+    typeof employee.regulatoryProfile === "string"
+      ? employee.regulatoryProfile.trim().toUpperCase()
+      : "";
+  if (VALID_REGULATORY_PROFILES.has(explicitRaw as RegulatoryProfile)) {
+    return explicitRaw as RegulatoryProfile;
+  }
+
+  const threshold = parseLabourComplianceSettings(companySettings).bceaEarningsThresholdRand;
+  const earningsNum =
+    employee.annualEarnings === null || employee.annualEarnings === undefined
+      ? NaN
+      : Number(employee.annualEarnings);
+  if (Number.isFinite(earningsNum) && earningsNum >= threshold) {
+    return "BCEA_EXEMPT";
+  }
+
+  if (
+    employee.bceaSectorOverride === "BCEA_GENERAL" ||
+    (employee.employeeType ?? "security_officer").trim().toLowerCase() === "general"
+  ) {
+    return "BCEA_STANDARD";
+  }
+
+  return "NBCPSS_GUARD";
+}
+
+export function regulatoryProfileToBceaCategory(
+  profile: RegulatoryProfile,
+  companySettings?: unknown,
+): BceaEmployeeCategory {
+  if (profile === "BCEA_EXEMPT") return "bcea_exempt";
+  if (profile === "BCEA_STANDARD") return "general";
+  return parseLabourComplianceSettings(companySettings).averagingEnabled
+    ? "security_averaging"
+    : "security_officer";
+}
+
 export function resolveEmployeeBceaCategory(
   employeeType: string | null | undefined,
   bceaSectorOverride?: string | null,
   companySettings?: unknown,
+  regulatoryProfile?: string | null,
+  annualEarnings?: unknown,
 ): BceaEmployeeCategory {
+  if (regulatoryProfile || annualEarnings != null) {
+    const profile = resolveRegulatoryProfile(
+      { employeeType, bceaSectorOverride, regulatoryProfile, annualEarnings },
+      companySettings,
+    );
+    return regulatoryProfileToBceaCategory(profile, companySettings);
+  }
   if (bceaSectorOverride === "BCEA_GENERAL") return "general";
   if (bceaSectorOverride === "NBCPSS_AVERAGING") return "security_averaging";
   if (bceaSectorOverride === "NBCPSS_SECURITY") {

@@ -251,6 +251,9 @@ model Employee {
   firearmCompetencyExpiry DateTime?
   armedGuard              Boolean   @default(false)
   bceaSectorOverride      String?
+  regulatoryProfile       String?   // "NBCPSS_GUARD" | "BCEA_STANDARD" | "BCEA_EXEMPT"
+  annualEarnings          Decimal?  @db.Decimal(12, 2)
+  workWeekDays            Int?      // 5 (9h/day cap) or 6 (8h/day cap) for BCEA_STANDARD
   preferredShiftType      String?
 
   groupId                   String?
@@ -557,17 +560,34 @@ enum ShiftStatus {
 }
 
 model Attendance {
-  id            String    @id @default(cuid())
-  shiftId       String
-  clockIn       DateTime?
-  clockOut      DateTime?
-  clockInLat    Decimal?  @db.Decimal(10, 7)
-  clockInLng    Decimal?  @db.Decimal(10, 7)
-  clockOutLat   Decimal?  @db.Decimal(10, 7)
-  clockOutLng   Decimal?  @db.Decimal(10, 7)
-  hoursWorked   Decimal?  @db.Decimal(10, 2)
-  overtimeHours Decimal?  @db.Decimal(10, 2)
+  id                   String    @id @default(cuid())
+  shiftId              String
+  // Immutable raw punches (BCEA s31 3-year retention)
+  rawClockIn           DateTime?
+  rawClockOut          DateTime?
+  deviceId             String?
+  clockIn              DateTime?
+  clockOut             DateTime?
+  // Payable/rostered window after grace-period snapping & OT approval gate
+  payableStart         DateTime?
+  payableEnd           DateTime?
+  logicalShiftDate     DateTime? @db.Date
+  overtimeApproved     Boolean   @default(false)
+  overtimeApprovedById String?
+  overtimeApprovedAt   DateTime?
+  clockInLat           Decimal?  @db.Decimal(10, 7)
+  clockInLng           Decimal?  @db.Decimal(10, 7)
+  clockOutLat          Decimal?  @db.Decimal(10, 7)
+  clockOutLng          Decimal?  @db.Decimal(10, 7)
+  hoursWorked          Decimal?  @db.Decimal(10, 2)
+  overtimeHours        Decimal?  @db.Decimal(10, 2)
+  ordinaryHours        Decimal   @default(0) @db.Decimal(10, 2)
+  sundayHours          Decimal   @default(0) @db.Decimal(10, 2)
+  publicHolidayHours   Decimal   @default(0) @db.Decimal(10, 2)
+  shortTimeHours       Decimal   @default(0) @db.Decimal(10, 2)
+  isNightShift         Boolean   @default(false)
   status               String    @default("pending")
+  exceptionReason      String?
   source               String    @default("clock_in") // "clock_in" | "manual"
   submissionLat        Float?
   submissionLon        Float?
@@ -669,6 +689,8 @@ model SiteTimesheetRow {
   comments             String?
   discrepancyCodes     Json?
   sundayDoubleHours    Decimal                 @default(0) @db.Decimal(8, 2)
+  shortTimeHours       Decimal                 @default(0) @db.Decimal(8, 2)
+  overtimeApproved     Boolean                 @default(false)
   nightShiftCount      Int                     @default(0)
   complianceFlags      Json?
   sourceShiftId        String?
@@ -1233,6 +1255,7 @@ enum AttendanceExceptionType {
   MANUAL_ADJUSTMENT_REQUIRED
   SHIFT_NOT_FOUND
   DUPLICATE_CLOCK_EVENT
+  REST_PERIOD_VIOLATION
 }
 
 enum ExceptionSeverity {
@@ -2408,6 +2431,8 @@ model PayrollExportBatch {
   totalSundayHours        Decimal                  @default(0) @db.Decimal(12, 2)
   totalPublicHolidayHours Decimal                  @default(0) @db.Decimal(12, 2)
   totalNightShiftHours    Decimal                  @default(0) @db.Decimal(12, 2)
+  totalShortTimeHours     Decimal                  @default(0) @db.Decimal(12, 2)
+  totalNightShiftCount    Int                      @default(0)
   totalPaidLeaveHours     Decimal                  @default(0) @db.Decimal(12, 2)
   totalUnpaidLeaveHours   Decimal                  @default(0) @db.Decimal(12, 2)
   readinessSnapshotJson   Json?
@@ -2449,6 +2474,7 @@ model PayrollExportLine {
   publicHolidayHours  Decimal  @default(0) @db.Decimal(10, 2)
   nightShiftHours     Decimal  @default(0) @db.Decimal(10, 2)
   nightShiftCount     Int      @default(0)
+  shortTimeHours      Decimal  @default(0) @db.Decimal(10, 2)
   annualLeaveHours    Decimal  @default(0) @db.Decimal(10, 2)
   sickLeaveHours      Decimal  @default(0) @db.Decimal(10, 2)
   familyLeaveHours    Decimal  @default(0) @db.Decimal(10, 2)

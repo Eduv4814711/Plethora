@@ -418,6 +418,7 @@ async function buildNormalizedLines(
         sundayHours: number;
         sundayDoubleHours: number;
         publicHolidayHours: number;
+        shortTimeHours: number;
         nightShiftHours: number;
         nightShiftCount: number;
       }
@@ -430,6 +431,7 @@ async function buildNormalizedLines(
         sundayHours: 0,
         sundayDoubleHours: 0,
         publicHolidayHours: 0,
+        shortTimeHours: 0,
         nightShiftHours: 0,
         nightShiftCount: 0,
       };
@@ -438,6 +440,7 @@ async function buildNormalizedLines(
       existing.sundayHours += seg.sundayHours;
       existing.sundayDoubleHours += seg.sundayDoubleHours ?? 0;
       existing.publicHolidayHours += seg.publicHolidayHours;
+      existing.shortTimeHours += seg.shortTimeHours ?? 0;
       existing.nightShiftHours += seg.nightShiftHours;
       existing.nightShiftCount += seg.nightShiftCount ?? 0;
       bySite.set(seg.siteId, existing);
@@ -478,6 +481,7 @@ async function buildNormalizedLines(
           sundayHours: round2(hrs.sundayHours),
           sundayDoubleHours: round2(hrs.sundayDoubleHours),
           publicHolidayHours: round2(hrs.publicHolidayHours),
+          shortTimeHours: round2(hrs.shortTimeHours),
           nightShiftHours: round2(hrs.nightShiftHours),
           nightShiftCount: hrs.nightShiftCount,
           annualLeaveHours: isPrimary ? round2(agg.annualLeaveHours) : 0,
@@ -507,6 +511,7 @@ async function buildNormalizedLines(
         sundayHours: round2(agg.sundayHours),
         sundayDoubleHours: round2(agg.sundayDoubleHours ?? 0),
         publicHolidayHours: round2(agg.publicHolidayHours),
+        shortTimeHours: round2(agg.shortTimeHours ?? 0),
         nightShiftHours: round2(agg.nightShiftHours),
         nightShiftCount: agg.nightShiftCount ?? 0,
         annualLeaveHours: round2(agg.annualLeaveHours),
@@ -537,7 +542,9 @@ function summarizeLines(lines: NormalizedExportLine[]) {
   let totalOvertimeHours = 0;
   let totalSundayHours = 0;
   let totalPublicHolidayHours = 0;
+  let totalShortTimeHours = 0;
   let totalNightShiftHours = 0;
+  let totalNightShiftCount = 0;
   let totalPaidLeaveHours = 0;
   let totalUnpaidLeaveHours = 0;
 
@@ -547,7 +554,9 @@ function summarizeLines(lines: NormalizedExportLine[]) {
     totalOvertimeHours += line.overtimeHours;
     totalSundayHours += line.sundayHours + (line.sundayDoubleHours ?? 0);
     totalPublicHolidayHours += line.publicHolidayHours;
+    totalShortTimeHours += line.shortTimeHours ?? 0;
     totalNightShiftHours += line.nightShiftHours;
+    totalNightShiftCount += line.nightShiftCount ?? 0;
     totalPaidLeaveHours +=
       line.annualLeaveHours +
       line.sickLeaveHours +
@@ -563,7 +572,9 @@ function summarizeLines(lines: NormalizedExportLine[]) {
     totalOvertimeHours: round2(totalOvertimeHours),
     totalSundayHours: round2(totalSundayHours),
     totalPublicHolidayHours: round2(totalPublicHolidayHours),
+    totalShortTimeHours: round2(totalShortTimeHours),
     totalNightShiftHours: round2(totalNightShiftHours),
+    totalNightShiftCount,
     totalPaidLeaveHours: round2(totalPaidLeaveHours),
     totalUnpaidLeaveHours: round2(totalUnpaidLeaveHours),
   };
@@ -577,6 +588,11 @@ function buildBlockers(
   if (readiness.openExceptions > 0) {
     blockers.push(
       `${readiness.openExceptions} attendance exception(s) are still open (${readiness.openCritical} critical)`
+    );
+  }
+  if ((readiness.unresolvedAttendanceExceptions ?? 0) > 0) {
+    blockers.push(
+      `${readiness.unresolvedAttendanceExceptions} attendance record(s) are held in EXCEPTION status (0.0h payable) pending missing-punch resolution`
     );
   }
   if (readiness.unapprovedSiteTimesheets > 0) {
@@ -727,6 +743,7 @@ export async function createBatch(
       sundayHours: l.sundayHours,
       sundayDoubleHours: l.sundayDoubleHours ?? 0,
       publicHolidayHours: l.publicHolidayHours,
+      shortTimeHours: l.shortTimeHours ?? 0,
       nightShiftHours: l.nightShiftHours,
       nightShiftCount: l.nightShiftCount ?? 0,
       annualLeaveHours: l.annualLeaveHours,
@@ -753,6 +770,8 @@ export async function createBatch(
         totalSundayHours: summary.totalSundayHours,
         totalPublicHolidayHours: summary.totalPublicHolidayHours,
         totalNightShiftHours: summary.totalNightShiftHours,
+        totalShortTimeHours: summary.totalShortTimeHours,
+        totalNightShiftCount: summary.totalNightShiftCount,
         totalPaidLeaveHours: summary.totalPaidLeaveHours,
         totalUnpaidLeaveHours: summary.totalUnpaidLeaveHours,
         readinessSnapshotJson: {
@@ -777,6 +796,7 @@ export async function createBatch(
             sundayHours: l.sundayHours,
             sundayDoubleHours: l.sundayDoubleHours ?? 0,
             publicHolidayHours: l.publicHolidayHours,
+            shortTimeHours: l.shortTimeHours ?? 0,
             nightShiftHours: l.nightShiftHours,
             nightShiftCount: l.nightShiftCount ?? 0,
             annualLeaveHours: l.annualLeaveHours,
@@ -962,6 +982,11 @@ export async function lockBatch(
   if (liveReadiness.openExceptions > 0) {
     blockers.push(
       `${liveReadiness.openExceptions} attendance exception(s) remain open (${liveReadiness.openCritical} critical)`
+    );
+  }
+  if ((liveReadiness.unresolvedAttendanceExceptions ?? 0) > 0) {
+    blockers.push(
+      `${liveReadiness.unresolvedAttendanceExceptions} attendance record(s) are held in EXCEPTION status (0.0h payable) pending missing-punch resolution`
     );
   }
   if (liveReadiness.unapprovedSiteTimesheets > 0) {
@@ -1187,6 +1212,7 @@ export async function downloadBatch(
     sundayHours: Number(l.sundayHours),
     sundayDoubleHours: Number(l.sundayDoubleHours ?? 0),
     publicHolidayHours: Number(l.publicHolidayHours),
+    shortTimeHours: Number(l.shortTimeHours ?? 0),
     nightShiftHours: Number(l.nightShiftHours),
     nightShiftCount: l.nightShiftCount ?? 0,
     annualLeaveHours: Number(l.annualLeaveHours),

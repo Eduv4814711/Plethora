@@ -19,8 +19,17 @@ export interface GuardAttendanceItem {
   scheduledEndTime: string;
   clockInTime: string | null;
   clockOutTime: string | null;
+  rawClockInTime: string | null;
+  rawClockOutTime: string | null;
+  payableStartTime: string | null;
+  payableEndTime: string | null;
   hoursWorked: number | null;
   overtimeHours: number | null;
+  shortTimeHours: number;
+  overtimeApproved: boolean;
+  isNightShift: boolean;
+  exceptionReason: string | null;
+  attendanceStatusRaw: string | null;
   status: ControllerAttendanceStatus;
   late: boolean;
   earlyDeparture: boolean;
@@ -242,8 +251,17 @@ export async function getTodayAttendance(
       scheduledEndTime: formatInTimeZone(shift.endTime, timeZone, "HH:mm"),
       clockInTime: att?.clockIn ? formatInTimeZone(att.clockIn, timeZone, "HH:mm") : null,
       clockOutTime: att?.clockOut ? formatInTimeZone(att.clockOut, timeZone, "HH:mm") : null,
+      rawClockInTime: att?.rawClockIn ? formatInTimeZone(att.rawClockIn, timeZone, "HH:mm") : null,
+      rawClockOutTime: att?.rawClockOut ? formatInTimeZone(att.rawClockOut, timeZone, "HH:mm") : null,
+      payableStartTime: att?.payableStart ? formatInTimeZone(att.payableStart, timeZone, "HH:mm") : null,
+      payableEndTime: att?.payableEnd ? formatInTimeZone(att.payableEnd, timeZone, "HH:mm") : null,
       hoursWorked: att?.hoursWorked != null ? Number(att.hoursWorked) : null,
       overtimeHours: att?.overtimeHours != null ? Number(att.overtimeHours) : null,
+      shortTimeHours: att?.shortTimeHours != null ? Number(att.shortTimeHours) : 0,
+      overtimeApproved: att?.overtimeApproved ?? false,
+      isNightShift: att?.isNightShift ?? false,
+      exceptionReason: att?.exceptionReason ?? null,
+      attendanceStatusRaw: att?.status ?? null,
       status: derived.status,
       late: derived.late,
       earlyDeparture: derived.earlyDeparture,

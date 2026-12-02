@@ -10,13 +10,21 @@ import {
   attendanceResolutionAppliesToShift,
   attendanceSupersedesShiftExceptions,
   detectExceptionsForShift,
+  detectRestViolations,
   exceptionTypeLabel,
   type DetectedException,
+  type RestCheckShift,
 } from "./exception-detection.js";
 import { parseExceptionPeriodBoundary } from "./exception-period.js";
 import { dateKeyInTimeZone, getCompanyTimezone } from "../../lib/timezone.js";
-import { findApprovedLeaveConflict } from "../../services/attendance.service.js";
+import {
+  attendanceFieldsFromEngineResult,
+  evaluateShiftAttendanceWithCompanyRules,
+  findApprovedLeaveConflict,
+} from "../../services/attendance.service.js";
 import { normalizeLeaveDate } from "../../services/leave-availability.service.js";
+import { syncAttendanceToTimesheetRow } from "../attendance-today/attendance-timesheet-sync.js";
+import { attendanceSnapshot, recordAttendanceEventQuietly } from "../attendance-today/attendance-events.js";
 
 const EXCEPTION_SCAN_BATCH_SIZE = 500;
 const ACTIVE_EXCEPTION_STATUSES = ["OPEN", "UNDER_REVIEW"] as const;
@@ -365,6 +373,7 @@ export async function detectAndPersistExceptions(params: {
   let created = 0;
   let scanned = 0;
   let cursor: string | undefined;
+  const scannedForRestCheck: RestCheckShift[] = [];
   while (true) {
     const shifts = await prisma.shift.findMany({
       where: {
@@ -405,7 +414,16 @@ export async function detectAndPersistExceptions(params: {
         const leaveConflict = await findApprovedLeaveConflict(params.companyId, shift.employeeId, shiftDate);
         if (leaveConflict) continue;
       }
-      const att = shift.attendances[0];
+      const att = shift.attendances?.[0];
+      if (att?.status !== "absent" && shift.endTime) {
+        scannedForRestCheck.push({
+          shiftId: shift.id,
+          employeeId: shift.employeeId,
+          siteId: shift.siteId,
+          startTime: shift.startTime,
+          endTime: shift.endTime,
+        });
+      }
       const detected = detectExceptionsForShift(
         {
           shiftId: shift.id,
@@ -427,6 +445,40 @@ export async function detectAndPersistExceptions(params: {
         },
         graceMinutes
       );
+
+      // Hold payable hours at 0.0 on missing out-punch until supervisor resolves it
+      if (
+        att?.id &&
+        att.clockIn &&
+        !att.clockOut &&
+        att.status !== "EXCEPTION" &&
+        detected.some((d) => d.exceptionType === "MISSED_CLOCK_OUT") &&
+        typeof prisma.attendance?.update === "function"
+      ) {
+        const scheduledHours = Math.max(
+          0,
+          Math.round(((shift.endTime.getTime() - shift.startTime.getTime()) / 3_600_000) * 100) / 100
+        );
+        const updatedExceptionAtt = await prisma.attendance
+          .update({
+            where: { id: att.id },
+            data: {
+              status: "EXCEPTION",
+              exceptionReason: "MISSING_OUT_PUNCH",
+              hoursWorked: 0,
+              ordinaryHours: 0,
+              overtimeHours: 0,
+              sundayHours: 0,
+              publicHolidayHours: 0,
+              shortTimeHours: scheduledHours,
+              isNightShift: false,
+            },
+          })
+          .catch(() => undefined);
+        if (updatedExceptionAtt) {
+          await syncAttendanceToTimesheetRow(shift, updatedExceptionAtt).catch(() => undefined);
+        }
+      }
 
       const obsoleteTypes: Array<"MISSED_CLOCK_IN" | "MISSED_CLOCK_OUT" | "ABSENT"> = [];
       if (att?.clockIn || att?.status === "absent" || detected.some((d) => d.exceptionType === "ABSENT")) {
@@ -456,6 +508,17 @@ export async function detectAndPersistExceptions(params: {
     }
     if (shifts.length < EXCEPTION_SCAN_BATCH_SIZE) break;
     cursor = shifts.at(-1)!.id;
+  }
+
+  for (const rv of detectRestViolations(scannedForRestCheck)) {
+    const result = await persistException({
+      companyId: params.companyId,
+      shiftId: rv.shiftId,
+      employeeId: rv.employeeId,
+      siteId: rv.siteId,
+      detected: rv.detected,
+    });
+    if (result.created) created += 1;
   }
 
   return { scanned, created };
@@ -612,6 +675,9 @@ export async function reviewException(params: {
   action: "approve" | "reject" | "resolve" | "under_review" | "mark_absent";
   reviewNote?: string;
   obNumber?: string;
+  resolvedClockIn?: Date;
+  resolvedClockOut?: Date;
+  overtimeApproved?: boolean;
 }) {
   const exception = await prisma.attendanceException.findFirst({
     where: { id: params.exceptionId, companyId: params.companyId },
@@ -629,6 +695,7 @@ export async function reviewException(params: {
   const noteParts = [
     params.obNumber ? `OB: ${params.obNumber}` : null,
     params.action === "mark_absent" ? "Marked absent by supervisor" : null,
+    params.resolvedClockOut ? `Clock-out verified` : null,
     params.reviewNote,
   ].filter(Boolean);
   const effectiveReviewNote = noteParts.length > 0 ? noteParts.join(" — ") : null;
@@ -646,8 +713,102 @@ export async function reviewException(params: {
     },
   });
 
-  // If approved and linked to an attendance record (e.g. geofence override), update the attendance status
-  if (params.action === "approve") {
+  // Resolve missing punch times or OT approval without mutating existing rawClockIn/rawClockOut
+  if (
+    (params.action === "approve" || params.action === "resolve") &&
+    exception.shiftId &&
+    (params.resolvedClockIn || params.resolvedClockOut || params.overtimeApproved !== undefined)
+  ) {
+    const shift = await prisma.shift.findFirst({
+      where: { id: exception.shiftId, companyId: params.companyId },
+      include: {
+        employee: {
+          select: {
+            employeeType: true,
+            bceaSectorOverride: true,
+            regulatoryProfile: true,
+            annualEarnings: true,
+          },
+        },
+      },
+    });
+    if (shift) {
+      const existingAtt = exception.attendanceId
+        ? await prisma.attendance.findFirst({ where: { id: exception.attendanceId } })
+        : await prisma.attendance.findFirst({ where: { shiftId: shift.id } });
+      const effectiveClockIn = params.resolvedClockIn ?? existingAtt?.clockIn ?? null;
+      const effectiveClockOut = params.resolvedClockOut ?? existingAtt?.clockOut ?? null;
+      const otApproved = params.overtimeApproved ?? existingAtt?.overtimeApproved ?? false;
+
+      if (effectiveClockIn && effectiveClockOut && effectiveClockOut > effectiveClockIn) {
+        const beforeSnap = attendanceSnapshot(existingAtt);
+        const engineResult = await evaluateShiftAttendanceWithCompanyRules({
+          companyId: params.companyId,
+          shiftId: shift.id,
+          scheduledIn: shift.startTime,
+          scheduledOut: shift.endTime,
+          actualIn: effectiveClockIn,
+          actualOut: effectiveClockOut,
+          managerApprovedOt: otApproved,
+          employee: shift.employee,
+        });
+        const calcFields = attendanceFieldsFromEngineResult(engineResult);
+        const savedAtt = existingAtt
+          ? await prisma.attendance.update({
+              where: { id: existingAtt.id },
+              data: {
+                rawClockIn: existingAtt.rawClockIn ?? effectiveClockIn,
+                rawClockOut: existingAtt.rawClockOut ?? effectiveClockOut,
+                clockIn: effectiveClockIn,
+                clockOut: effectiveClockOut,
+                overtimeApproved: otApproved,
+                ...(params.overtimeApproved !== undefined
+                  ? {
+                      overtimeApprovedById: params.overtimeApproved ? params.userId : null,
+                      overtimeApprovedAt: params.overtimeApproved ? new Date() : null,
+                    }
+                  : {}),
+                ...calcFields,
+                validationStatus:
+                  params.action === "approve" ? "MANUAL_OVERRIDE" : existingAtt.validationStatus,
+              },
+            })
+          : await prisma.attendance.create({
+              data: {
+                shiftId: shift.id,
+                rawClockIn: effectiveClockIn,
+                rawClockOut: effectiveClockOut,
+                clockIn: effectiveClockIn,
+                clockOut: effectiveClockOut,
+                overtimeApproved: otApproved,
+                ...calcFields,
+                source: "manual",
+                validationStatus: params.action === "approve" ? "MANUAL_OVERRIDE" : "VERIFIED",
+              },
+            });
+        await prisma.shift.update({
+          where: { id: shift.id },
+          data: { status: engineResult.status === "EXCEPTION" ? "active" : "completed" },
+        }).catch(() => undefined);
+        await syncAttendanceToTimesheetRow(shift, savedAtt).catch(() => undefined);
+        await recordAttendanceEventQuietly({
+          companyId: params.companyId,
+          attendanceId: savedAtt.id,
+          shiftId: shift.id,
+          employeeId: shift.employeeId,
+          siteId: shift.siteId,
+          eventType: "MANUAL_CORRECTION",
+          source: "manual",
+          occurredAt: new Date(),
+          actorUserId: params.userId,
+          reason: effectiveReviewNote ?? "Supervisor resolved attendance exception",
+          before: beforeSnap,
+          after: attendanceSnapshot(savedAtt),
+        });
+      }
+    }
+  } else if (params.action === "approve") {
+    // If approved and linked to an attendance record (e.g. geofence override), update the attendance status
     if (exception.attendanceId) {
       await prisma.attendance.update({
         where: { id: exception.attendanceId },
@@ -660,39 +821,39 @@ export async function reviewException(params: {
         },
       }).catch(() => undefined);
     }
+  }
 
-    if (params.obNumber && exception.shiftId) {
-      const shift = await prisma.shift.findFirst({
-        where: { id: exception.shiftId, companyId: params.companyId },
-        select: { siteId: true, employeeId: true, startTime: true, shiftType: true },
-      });
-      if (shift) {
-        const tz = await getCompanyTimezone(params.companyId);
-        const workDate = new Date(`${dateKeyInTimeZone(shift.startTime, tz)}T00:00:00.000Z`);
-        const row = await prisma.siteTimesheetRow.findFirst({
-          where: {
-            companyId: params.companyId,
-            siteTimesheet: { status: { notIn: ["approved", "locked"] } },
-            OR: [
-              { sourceShiftId: exception.shiftId },
-              {
-                siteId: shift.siteId,
-                plannedGuardId: shift.employeeId,
-                workDate,
-                ...(shift.shiftType ? { plannedShiftType: shift.shiftType } : {}),
-              },
-            ],
-          },
-        });
-        if (row) {
-          await prisma.siteTimesheetRow.update({
-            where: { id: row.id },
-            data: {
-              dutyOnObNumber: row.dutyOnObNumber ?? params.obNumber,
-              attendanceStatus: "present",
+  if (params.action === "approve" && params.obNumber && exception.shiftId) {
+    const shift = await prisma.shift.findFirst({
+      where: { id: exception.shiftId, companyId: params.companyId },
+      select: { siteId: true, employeeId: true, startTime: true, shiftType: true },
+    });
+    if (shift) {
+      const tz = await getCompanyTimezone(params.companyId);
+      const workDate = new Date(`${dateKeyInTimeZone(shift.startTime, tz)}T00:00:00.000Z`);
+      const row = await prisma.siteTimesheetRow.findFirst({
+        where: {
+          companyId: params.companyId,
+          siteTimesheet: { status: { notIn: ["approved", "locked"] } },
+          OR: [
+            { sourceShiftId: exception.shiftId },
+            {
+              siteId: shift.siteId,
+              plannedGuardId: shift.employeeId,
+              workDate,
+              ...(shift.shiftType ? { plannedShiftType: shift.shiftType } : {}),
             },
-          }).catch(() => undefined);
-        }
+          ],
+        },
+      });
+      if (row) {
+        await prisma.siteTimesheetRow.update({
+          where: { id: row.id },
+          data: {
+            dutyOnObNumber: row.dutyOnObNumber ?? params.obNumber,
+            attendanceStatus: "present",
+          },
+        }).catch(() => undefined);
       }
     }
   }
@@ -950,6 +1111,7 @@ export interface PeriodExportReadiness {
   status: "READY" | "PENDING_ATTENDANCE_REVIEW";
   openExceptions: number;
   openCritical: number;
+  unresolvedAttendanceExceptions: number;
   totalActiveSites: number;
   approvedSiteTimesheets: number;
   unapprovedSiteTimesheets: number;
@@ -989,6 +1151,7 @@ export async function getPeriodExportReadiness(
   const [
     openExceptions,
     openCritical,
+    unresolvedAttendanceExceptions,
     totalActiveSites,
     approvedSiteTimesheets,
     pendingLeaveRequests,
@@ -1009,6 +1172,14 @@ export async function getPeriodExportReadiness(
         status: { in: [...ACTIVE_EXCEPTION_STATUSES] },
       },
     }),
+    periodShiftIds.length > 0 && typeof prisma.attendance?.count === "function"
+      ? prisma.attendance.count({
+          where: {
+            shiftId: { in: periodShiftIds },
+            status: "EXCEPTION",
+          },
+        })
+      : Promise.resolve(0),
     prisma.site.count({ where: { companyId, siteStatus: "ACTIVE" } }),
     prisma.siteTimesheet
       .findMany({
@@ -1042,7 +1213,10 @@ export async function getPeriodExportReadiness(
 
   const unapprovedSiteTimesheets = Math.max(0, totalActiveSites - approvedSiteTimesheets);
   const status: "READY" | "PENDING_ATTENDANCE_REVIEW" =
-    openExceptions > 0 || pendingLeaveRequests > 0 || unapprovedSiteTimesheets > 0
+    openExceptions > 0 ||
+    unresolvedAttendanceExceptions > 0 ||
+    pendingLeaveRequests > 0 ||
+    unapprovedSiteTimesheets > 0
       ? "PENDING_ATTENDANCE_REVIEW"
       : "READY";
 
@@ -1053,6 +1227,7 @@ export async function getPeriodExportReadiness(
     status,
     openExceptions,
     openCritical,
+    unresolvedAttendanceExceptions,
     totalActiveSites,
     approvedSiteTimesheets,
     unapprovedSiteTimesheets,
