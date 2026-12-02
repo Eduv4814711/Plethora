@@ -386,7 +386,7 @@ describe.runIf(dbReady)("Client Module Upgrade — Integration Tests", () => {
         status: "ACTIVE",
         signedDate: "2026-01-15",
         effectiveFrom: "2026-02-01",
-        effectiveTo: "2027-01-31",
+        effectiveTo: new Date(Date.now() + 365 * 86_400_000).toISOString().slice(0, 10),
         noticePeriodDays: 60,
         renewalType: "EVERGREEN",
         autoRenew: true,
